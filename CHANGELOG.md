@@ -6,6 +6,11 @@
   picture as it always was, a Game Boy or a GBA game through the LCD mask wherever the console's
   screen holds it. SHARP takes every game off the mask, each pixel kept square. A SNES or
   PlayStation game, never drawn through the mask, looks the same either way.
+- `Config/boot.sh` on the card is run once a boot, as root and in the background, for a VPN or
+  another program of your own. SSH keys in `Config/authorized_keys` are added to those root may log
+  in with. `Config/` outlives an update of omega-zero or of BaseOS, so neither has to be set up
+  again.
+- The RG34XX SP is listed as supported.
 
 ## omega-zero 1.2.0
 

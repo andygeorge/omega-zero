@@ -22,6 +22,9 @@ if [ -f "$SD/RUN_PROBE" ]; then
 	log "probe $(AGS_PROBE_NET_WAIT_S=15 sh "$SYS/probe.sh" 2>&1)"
 fi
 
+added="$(sh "$SYS/boot.sh" 2>&1)"
+[ -z "$added" ] || log "boot $added"
+
 [ -f "$SD/omega-zero.log" ] && mv -f "$SD/omega-zero.log" "$SD/omega-zero.log.1"
 log "exec $SYS/omega-zero"
 
