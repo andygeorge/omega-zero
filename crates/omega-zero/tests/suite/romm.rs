@@ -10,7 +10,7 @@ use omega_store::{write_selected_core, Core, Platform, StateRing};
 use omega_zero::romm::jobs::{spawn, Runner, Work, SLUGS};
 use omega_zero::romm::pending::{Pending, PENDING};
 use omega_zero::romm::{
-    pull, Engine, Game, GroutError, Issue, Keep, NoRomm, PairFail, Protocol, Pulled, Reply,
+    pull, Engine, Game, GroutError, Issue, Keep, Needed, NoRomm, PairFail, Protocol, Pulled, Reply,
     RommConf, RommEvent, RommJob, RommJobs, Trouble, Unsynced,
 };
 use serde_json::{json, Value};
@@ -253,6 +253,54 @@ impl Rig {
     fn pending(&self) -> String {
         std::fs::read_to_string(self.root.path().join(PENDING)).unwrap_or_default()
     }
+
+    /// What the worker says to taking `game` off a console the app has as paired: why its ROM
+    /// is needed still, if it is.
+    fn needed(&mut self, game: &Game) -> Option<Needed> {
+        self.needed_as(game, true)
+    }
+
+    /// As `needed`, on a console the app has as `paired` or not.
+    fn needed_as(&mut self, game: &Game, paired: bool) -> Option<Needed> {
+        self.ask(remove(game, paired));
+        removable(&self.news(), game)
+    }
+}
+
+/// The asking whether `game` may be taken off the card, with the ticket 9.
+fn remove(game: &Game, paired: bool) -> RommJob {
+    RommJob::Remove {
+        game: game.clone(),
+        ticket: 9,
+        paired,
+    }
+}
+
+/// A worker on `root` nobody has started, whose Grout does not load, and what it says.
+fn idle(root: &tempfile::TempDir) -> (Runner, Receiver<RommEvent>, Receiver<Work>) {
+    let (back, kept) = channel();
+    let (tx, events) = channel();
+    let runner = Runner::new(
+        root.path().to_path_buf(),
+        Arc::new(Pending::load(root.path())),
+        Box::new(|_| Err("no library".into())),
+        back,
+        tx,
+    );
+    (runner, events, kept)
+}
+
+/// The answer in `news` to taking `game` off the card, asked with the ticket 9.
+fn removable(news: &[RommEvent], game: &Game) -> Option<Needed> {
+    let said = news.iter().find_map(|e| match e {
+        RommEvent::Removable {
+            game: about,
+            ticket: 9,
+            needed,
+        } if about == game => Some(*needed),
+        _ => None,
+    });
+    said.expect("the worker did not say whether the game may go")
 }
 
 #[test]
@@ -1335,6 +1383,246 @@ fn a_game_of_a_system_that_does_not_sync_never_has_its_save_asked_after() {
     assert_eq!(r.fake.count("sync.run"), before);
     assert_eq!(r.fake.count("sync.resolve"), 0);
     assert!(!r.root.path().join("Config/.grout-pull").exists());
+}
+
+#[test]
+fn a_game_whose_save_romm_has_may_leave_the_card() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.ask(RommJob::Pull(game.clone(), 1));
+    r.ask(RommJob::Push(game.clone()));
+    r.ask(RommJob::Free);
+    assert_eq!(r.pending(), "", "its save is still to be sent");
+    assert_eq!(r.needed(&game), None);
+}
+
+#[test]
+fn a_game_whose_save_has_yet_to_reach_romm_stays_until_it_has() {
+    let mut r = rig();
+    r.ask(RommJob::Start(conf()));
+    let game = r.game(Platform::Gba, "A.gba");
+    let other = r.game(Platform::Gba, "B.gba");
+    r.ask(RommJob::Push(game.clone()));
+    assert_eq!(r.needed(&game), Some(Needed::Unsent));
+    assert_eq!(
+        r.pending(),
+        "GBA/A.gba\n",
+        "it was taken off the list unsent"
+    );
+    assert_eq!(r.needed(&other), None, "another game's save holds this one");
+    r.fake.reply("sync.run", pushed());
+    r.ask(RommJob::Online(true));
+    assert_eq!(r.pending(), "");
+    assert_eq!(r.needed(&game), None);
+}
+
+#[test]
+fn asking_whether_a_game_may_go_changes_nothing() {
+    let mut r = rig();
+    r.ask(RommJob::Start(conf()));
+    std::fs::create_dir_all(r.root.path().join("Games/NES")).unwrap();
+    let nes = r.game(Platform::Nes, "A.nes");
+    r.ask(RommJob::Push(nes.clone()));
+    r.news();
+    for paired in [true, false] {
+        r.ask(remove(&nes, paired));
+        let news = r.news();
+        assert_eq!(removable(&news, &nes), None);
+        assert_eq!(news.len(), 1, "{news:?}");
+        assert_eq!(r.pending(), "NES/A.nes\n", "the game is still on the card");
+    }
+}
+
+#[test]
+fn a_game_in_conflict_stays_on_the_card() {
+    let (mut r, game) = at_odds();
+    assert_eq!(r.needed(&game), Some(Needed::Conflict));
+    assert!(conflicted(&r.news(), &game), "the conflict was dropped");
+}
+
+#[test]
+fn a_game_a_call_is_about_stays_on_the_card() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    let other = r.game(Platform::Gba, "B.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Pull(game.clone(), 1));
+    assert_eq!(
+        r.needed(&game),
+        Some(Needed::Busy),
+        "its save is being brought"
+    );
+    assert_eq!(r.needed(&other), None);
+    let (id, _) = r.fake.last("sync.run");
+    r.finish(id, same());
+    assert_eq!(r.needed(&game), Some(Needed::Busy), "it is open");
+    r.ask(RommJob::Free);
+    assert_eq!(r.needed(&game), None);
+
+    r.ask(RommJob::Push(game.clone()));
+    assert_eq!(r.fake.last("sync.run").1["phase"], "post");
+    assert_eq!(
+        r.needed(&game),
+        Some(Needed::Busy),
+        "its save is being sent"
+    );
+    let (id, _) = r.fake.last("sync.run");
+    r.finish(id, pushed());
+    assert_eq!(r.needed(&game), None);
+}
+
+#[test]
+fn a_call_told_to_stop_keeps_its_game_until_it_has_returned() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Push(game.clone()));
+    let (push, _) = r.fake.last("sync.run");
+    let (watch, _) = r.fake.last("installs.watch");
+    r.ask(RommJob::Disconnect);
+    assert!(r.fake.was_cancelled(push));
+    assert_eq!(
+        r.needed_as(&game, false),
+        Some(Needed::Busy),
+        "Grout may still be reading its ROM"
+    );
+    r.finish(push, fail("cancelled"));
+    r.finish(watch, fail("cancelled"));
+    assert!(r.news().contains(&RommEvent::Unpaired));
+    assert_eq!(r.needed_as(&game, false), None);
+}
+
+#[test]
+fn a_game_whose_conflict_is_being_settled_stays_on_the_card() {
+    let (mut r, game) = at_odds();
+    r.fake.slow("sync.resolve");
+    r.ask(RommJob::Resolve(game.clone(), Keep::Card));
+    assert_eq!(r.fake.count("sync.resolve"), 1);
+    assert_eq!(r.needed(&game), Some(Needed::Busy));
+}
+
+#[test]
+fn a_game_whose_conflict_waits_its_turn_to_be_settled_stays_on_the_card() {
+    let (mut r, game) = at_odds();
+    let other = r.game(Platform::Gba, "B.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Push(other));
+    r.ask(RommJob::Resolve(game.clone(), Keep::Card));
+    assert_eq!(r.fake.count("sync.resolve"), 0, "the choice did not wait");
+    assert_eq!(r.needed(&game), Some(Needed::Busy));
+}
+
+#[test]
+fn a_game_the_sync_of_every_game_has_yet_to_reach_stays_on_the_card() {
+    let mut r = rig().up();
+    let first = r.game(Platform::Gba, "A.gba");
+    let second = r.game(Platform::Gba, "B.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::SyncAll { migrate: false });
+    let (id, args) = r.fake.last("sync.run");
+    assert!(args["games"][first.rom(r.root.path()).to_str().unwrap()].is_object());
+    assert_eq!(r.needed(&first), Some(Needed::Busy), "it is being synced");
+    assert_eq!(
+        r.needed(&second),
+        Some(Needed::Unsent),
+        "its turn is to come"
+    );
+    r.fake.quick("sync.run");
+    r.finish(id, same());
+    assert_eq!(r.fake.count("sync.run"), 2, "the second game was left out");
+    assert_eq!(r.needed(&second), None);
+}
+
+#[test]
+fn a_sync_of_every_game_that_waits_for_the_server_owes_its_games_with_no_call_under_way() {
+    let mut r = rig().up();
+    let first = r.game(Platform::Gba, "A.gba");
+    let second = r.game(Platform::Gba, "B.gba");
+    r.fake.reply("sync.run", fail("server_unreachable"));
+    r.ask(RommJob::SyncAll { migrate: false });
+    assert_eq!(r.fake.count("sync.run"), 1, "it did not stop to wait");
+    for game in [&first, &second] {
+        assert_eq!(r.needed(game), Some(Needed::Unsent));
+    }
+}
+
+#[test]
+fn a_game_whose_saves_never_sync_leaves_with_its_place_on_the_list() {
+    let mut r = rig();
+    r.ask(RommJob::Start(conf()));
+    std::fs::create_dir_all(r.root.path().join("Games/NES")).unwrap();
+    let nes = r.game(Platform::Nes, "A.nes");
+    let gpsp = r.game(Platform::Gba, "B.gba");
+    write_selected_core(r.root.path(), "B", Core::Gpsp).unwrap();
+    for game in [&nes, &gpsp] {
+        r.ask(RommJob::Push(game.clone()));
+    }
+    assert_eq!(r.pending(), "GBA/B.gba\nNES/A.nes\n");
+    assert_eq!(r.needed(&nes), None);
+    r.ask(RommJob::Removed(nes));
+    assert_eq!(r.pending(), "GBA/B.gba\n");
+    assert_eq!(r.needed(&gpsp), None);
+    r.ask(RommJob::Removed(gpsp));
+    assert_eq!(r.pending(), "");
+    assert_eq!(r.fake.count("sync.run"), 0);
+}
+
+#[test]
+fn with_no_pairing_a_save_that_waited_is_owed_to_nobody() {
+    let root = card();
+    std::fs::write(root.path().join(PENDING), "GBA/A.gba\nGBA/B.gba\n").unwrap();
+    let (mut runner, events, _kept) = idle(&root);
+    let game = Game::new(Platform::Gba, &PathBuf::from("A.gba")).unwrap();
+    runner.work(Work::Job(remove(&game, false)));
+    let news: Vec<RommEvent> = events.try_iter().collect();
+    assert_eq!(removable(&news, &game), None);
+    runner.work(Work::Job(RommJob::Removed(game)));
+    let left = std::fs::read_to_string(root.path().join(PENDING)).unwrap();
+    assert_eq!(
+        left, "GBA/B.gba\n",
+        "a later pairing would send a save with no ROM to read"
+    );
+}
+
+#[test]
+fn a_console_the_app_has_as_paired_owes_its_saves_where_grout_cannot_be_had() {
+    let root = card();
+    std::fs::write(root.path().join(PENDING), "GBA/A.gba\n").unwrap();
+    let (mut runner, events, _kept) = idle(&root);
+    runner.work(Work::Job(RommJob::Start(conf())));
+    let news: Vec<RommEvent> = events.try_iter().collect();
+    assert!(news.contains(&RommEvent::NoLibrary), "{news:?}");
+    let game = Game::new(Platform::Gba, &PathBuf::from("A.gba")).unwrap();
+    for (paired, needed) in [(true, Some(Needed::Unsent)), (false, None)] {
+        runner.work(Work::Job(remove(&game, paired)));
+        let news: Vec<RommEvent> = events.try_iter().collect();
+        assert_eq!(removable(&news, &game), needed, "paired: {paired}");
+    }
+    let left = std::fs::read_to_string(root.path().join(PENDING)).unwrap();
+    assert_eq!(left, "GBA/A.gba\n");
+}
+
+#[test]
+fn a_game_that_leaves_the_card_leaves_no_trouble_behind() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.reply("sync.run", fail("boom"));
+    r.ask(RommJob::Pull(game.clone(), 1));
+    r.ask(RommJob::Free);
+    let told = r.news();
+    let failed = |i: &Vec<Issue>| i.len() == 1 && i[0].trouble == Trouble::SyncFailed;
+    assert!(
+        told.iter()
+            .any(|e| matches!(e, RommEvent::Issues(i) if failed(i))),
+        "{told:?}"
+    );
+    // a save that did not sync is not one the sync still has to send
+    r.ask(remove(&game, true));
+    let news = r.news();
+    assert_eq!(removable(&news, &game), None);
+    assert_eq!(news.len(), 1, "asking dropped the trouble: {news:?}");
+    r.ask(RommJob::Removed(game));
+    assert_eq!(r.news(), [RommEvent::Issues(vec![])]);
 }
 
 #[test]

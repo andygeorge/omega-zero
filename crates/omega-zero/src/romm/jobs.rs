@@ -75,6 +75,31 @@ pub enum RommJob {
         migrate: bool,
     },
     StopAll,
+    /// The player wants `game` off the card: say whether its ROM is needed there still, in a
+    /// `Removable` with the same ticket. `paired` is whether the console holds a pairing as the
+    /// app has it, which it may while Grout cannot be used: its saves are still owed to RomM.
+    Remove {
+        game: Game,
+        ticket: u64,
+        paired: bool,
+    },
+    /// `game`'s ROM has left the card, after a `Removable` that said it was not needed: nothing
+    /// more is kept about the game, and nothing asked of Grout about it.
+    Removed(Game),
+}
+
+/// Why a game's ROM is to stay on the card for now. Grout reads the ROM to tell what a save of
+/// it holds, a Game Boy's clock for one, so a save sent or brought once the ROM has gone may
+/// not be the whole of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Needed {
+    /// A call about the game is under way, or the game is open or has a call waiting its turn.
+    Busy,
+    /// Its save changed here and in RomM, and which to keep is not chosen yet.
+    Conflict,
+    /// Its save has yet to reach RomM: it waits to be sent, or for its turn in a sync of every
+    /// game.
+    Unsent,
 }
 
 /// Why a game's save did not sync.
@@ -175,6 +200,12 @@ pub enum RommEvent {
         stem: String,
     },
     Issues(Vec<Issue>),
+    /// Whether `game` may be taken off the card, as `Remove` asked: `needed` says why not.
+    Removable {
+        game: Game,
+        ticket: u64,
+        needed: Option<Needed>,
+    },
 }
 
 pub trait RommJobs: Send {
@@ -569,6 +600,66 @@ impl Runner {
             }
             RommJob::SyncAll { migrate } => self.sync_all(migrate),
             RommJob::StopAll => self.stop_all(),
+            RommJob::Remove {
+                game,
+                ticket,
+                paired,
+            } => {
+                let needed = self.needed(&game, paired);
+                self.emit(RommEvent::Removable {
+                    game,
+                    ticket,
+                    needed,
+                });
+            }
+            RommJob::Removed(game) => self.forget(&game),
+        }
+    }
+
+    /// Why `game`'s ROM has to stay on the card for now, if it has to. `paired` is the app's
+    /// word that the console holds a pairing, which stands where Grout's cannot be had.
+    fn needed(&self, game: &Game, paired: bool) -> Option<Needed> {
+        let about = |main: &Main| match main {
+            Main::Refresh => false,
+            Main::Pull(g, _) | Main::Push(g, _) | Main::Resolve(g, _) | Main::Both(g, _) => {
+                g == game
+            }
+        };
+        // one told to stop is still there until it has returned
+        let running = self
+            .calls
+            .iter()
+            .any(|r| matches!(&r.call, Call::Main(main) if about(main)));
+        let waiting = self.held.as_ref() == Some(game)
+            || self.pull.as_ref().is_some_and(|(g, _)| g == game)
+            || self.resolves.iter().any(|(g, _)| g == game);
+        if running || waiting {
+            return Some(Needed::Busy);
+        }
+        let conflict = self
+            .issues
+            .get(&game.key())
+            .is_some_and(|i| matches!(i.trouble, Trouble::Conflict(_)));
+        if conflict {
+            return Some(Needed::Conflict);
+        }
+        // a save that never syncs is owed to nobody, and with no pairing there is nobody to owe
+        let owed = (self.paired || paired) && game.runtime(&self.root).is_some();
+        let listed = owed && self.pending.all().iter().any(|(g, _)| g == game);
+        // a sync of every game stalls while there is no network, with nothing under way
+        let unsent = listed || self.all.left.contains(game);
+        unsent.then_some(Needed::Unsent)
+    }
+
+    /// Drops all that is kept about `game`, whose ROM has left the card: nothing is left to
+    /// start a call about it, and a save that waited to be sent is not sent without its ROM.
+    fn forget(&mut self, game: &Game) {
+        self.unknown.remove(game);
+        self.scanned.remove(game);
+        self.game_at.remove(game);
+        let listed = self.pending.all().into_iter().find(|(g, _)| g == game);
+        if let Some((_, asking)) = listed {
+            self.pending.sent(game, asking);
         }
     }
 

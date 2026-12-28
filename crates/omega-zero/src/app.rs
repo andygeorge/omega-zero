@@ -42,6 +42,7 @@ use crate::romm::{pull, romm_jobs, Game, RommConf, RommJobs, Saves};
 use crate::romm_screen::{Page, RommScreen};
 use crate::screens::bar::BarFaces;
 use crate::screens::clock::clock_screen;
+use crate::screens::delete::DeleteScreen;
 use crate::screens::info::InfoScreen;
 use crate::screens::keyboard::typing_of;
 use crate::screens::lone::Lone;
@@ -235,6 +236,8 @@ pub enum Phase {
     },
     /// What the buttons do, on the shelf and in a game, opened with a SELECT tap on the shelf.
     Controls,
+    /// Whether to take a game off the card, opened with Y on its cart.
+    Delete(DeleteScreen),
     Inserting {
         cart: String,
         t: f32,
@@ -379,6 +382,11 @@ pub struct App {
     pub(crate) network_faces: Option<omega_ui::network::NetworkFaces>,
     pub(crate) info_faces: Option<omega_ui::network::InfoFaces>,
     pub(crate) controls_panel: Option<Lone>,
+    pub(crate) delete_panel: Option<Lone>,
+    /// The faces of carts taken off the shelf, whose textures are still to be let go.
+    pub(crate) dropped_faces: Vec<TexId>,
+    /// When the last game to be deleted was.
+    pub(crate) deleted_at: Option<Millis>,
     pub(crate) keyboard_faces: Option<KeyboardFaces>,
     pub(crate) link_faces: Option<LinkFaces>,
     pub(crate) bluetooth: Bluetooth,
@@ -441,6 +449,9 @@ impl App {
             network_faces: None,
             info_faces: None,
             controls_panel: None,
+            delete_panel: None,
+            dropped_faces: Vec::new(),
+            deleted_at: None,
             keyboard_faces: None,
             link_faces: None,
             bluetooth: Bluetooth::new(bluetooth_jobs()),
@@ -644,7 +655,7 @@ impl App {
         &mut self.shelves[self.shelf_at].1
     }
 
-    fn switch_shelf(&mut self, by: i32) {
+    pub(crate) fn switch_shelf(&mut self, by: i32) {
         let Some(to) = self.next_shelf(by) else {
             return;
         };
@@ -1292,7 +1303,7 @@ impl App {
         if !clock && self.adjust(action) {
             return;
         }
-        if action == Action::GbaDown(Btn::A) && self.just_asked() {
+        if action == Action::GbaDown(Btn::A) && (self.just_asked() || self.just_deleted()) {
             return;
         }
         // A press during a slide ends it, then acts on the screen it arrived at. A release
@@ -1323,6 +1334,7 @@ impl App {
                 // START is the settings button on the shelf; MENU opens nothing here
                 Action::GbaDown(Btn::Start) => self.open_settings(),
                 Action::SelectTap => self.go(Phase::Controls, Dir::Deeper),
+                Action::GbaDown(Btn::Y) => self.open_delete(),
                 Action::GbaDown(Btn::Up) => self.jump_letter(-1),
                 Action::GbaDown(Btn::Down) => self.jump_letter(1),
                 Action::ShelfLeft | Action::GbaDown(Btn::Left) => self.shelf_mut().hold_left(now),
@@ -1367,6 +1379,7 @@ impl App {
             Phase::About => self.about_input(action),
             Phase::Settings { row } => self.settings_input(row, action),
             Phase::Controls => self.controls_input(action),
+            Phase::Delete(_) => self.delete_input(action),
             Phase::Network(_) => self.network_input(action),
             Phase::Bluetooth(_) => self.bluetooth_input(action),
             Phase::Info(_) => self.info_input(action),
@@ -1608,6 +1621,7 @@ impl App {
         if let Phase::Romm(screen) = &mut self.phase {
             screen.tick(&self.romm);
         }
+        self.delete_tick();
         self.take_installed();
     }
 
@@ -2298,6 +2312,7 @@ impl App {
             // the modal stands over the backdrop, which shows round it
             Phase::Settings { row } => self.draw_settings(*row, out),
             Phase::Controls => self.draw_controls(out),
+            Phase::Delete(_) => self.draw_delete(out),
             Phase::Background(_) => self.draw_background_screen(out),
             Phase::Labels(_) if typing_of(phase).is_none() => self.draw_labels(out),
             // the modal and its panels stand over the backdrop, with nothing between

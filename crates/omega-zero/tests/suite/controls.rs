@@ -98,10 +98,11 @@ fn a_select_tap_in_a_game_opens_nothing() {
 }
 
 /// The shelf's lines for a system with a core to pick, the GBA's and the SNES's.
-const SHELF_WITH_CORES: [(&str, &str); 8] = [
+const SHELF_WITH_CORES: [(&str, &str); 9] = [
     ("A", "PLAY"),
     ("HOLD A", "CLEAN START"),
     ("X", "CORE"),
+    ("Y", "DELETE"),
     ("START", "SETTINGS"),
     ("SELECT", "CONTROLS"),
     ("◀▶", "BROWSE"),
@@ -190,6 +191,8 @@ fn a_snes_game_rewinds_and_fast_forwards_and_stretches_but_neither_links_nor_cor
 fn a_playstation_game_fast_forwards_on_select_r2_and_swaps_discs() {
     let view = ControlsView::new(Platform::Ps1);
     assert!(!view.groups[0].lines.contains(&("X", "CORE")));
+    // a PlayStation game is a set of files, and Y on its shelf is refused
+    assert!(!view.groups[0].lines.contains(&("Y", "DELETE")));
     assert_eq!(
         view.groups[1].lines,
         [

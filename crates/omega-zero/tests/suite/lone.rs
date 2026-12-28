@@ -239,7 +239,7 @@ fn labels_is_flows() {
 }
 
 /// The Controls panel's lines are its own, trimmed to fit flow.html's grid, and the GBA's has
-/// two more than flow.html's; its title, its headings and the lines both say are flow.html's
+/// lines flow.html's has not; its title, its headings and the lines both say are flow.html's
 /// pixel for pixel.
 #[test]
 fn the_controls_panel_is_flows_where_it_says_what_flow_says() {

@@ -51,6 +51,12 @@
   in with. `Config/` outlives an update of omega-zero or of BaseOS, so neither has to be set up
   again.
 - The RG34XX SP is listed as supported.
+- Y on the shelf opens DELETE, for the game the shelf is on: KEEP, or DELETE to take its ROM off
+  the card. Its save, its save states and its label stay, so a game put back goes on from where
+  it was. A PlayStation game, which is several files, is not deleted this way. A console that is
+  not paired with RomM keeps its last two games, as one game alone goes straight in at every boot
+  and leaves no shelf to come back to. Where saves sync with RomM, a game whose save has yet to
+  get there, or is in conflict, stays on the card until that is settled.
 
 ## omega-zero 1.2.0
 

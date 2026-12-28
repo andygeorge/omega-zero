@@ -171,6 +171,31 @@ impl Shelf {
         self.select(on);
     }
 
+    /// Takes the cart at `i` off the row, and hands it back with the face it was drawn on, if
+    /// it had one. The shelf stays on the cart it was on; when that is the cart taken, it is
+    /// on the one that stood after it, or on the last when none did.
+    pub fn remove(&mut self, i: usize) -> Option<(Cart, Option<TexId>)> {
+        if i >= self.carts.len() {
+            return None;
+        }
+        let cart = self.carts.remove(i);
+        // a cart pushed onto the row after it was made has no model or disc count of its own
+        if i < self.models.len() {
+            self.models.remove(i);
+        }
+        if i < self.discs.len() {
+            self.discs.remove(i);
+        }
+        let face = (i < self.faces.len()).then(|| self.faces.remove(i));
+        let on = match i < self.index {
+            true => self.index - 1,
+            false => self.index.min(self.carts.len().saturating_sub(1)),
+        };
+        self.held = None;
+        self.select(on);
+        Some((cart, face))
+    }
+
     pub fn select(&mut self, i: usize) {
         self.index = i;
         self.scroll = i as f32;

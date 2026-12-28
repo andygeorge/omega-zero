@@ -17,6 +17,7 @@ mod platform;
 mod ps1;
 mod ps1_scan;
 mod region;
+mod remove;
 mod ring;
 mod scan;
 mod snes;

@@ -134,6 +134,34 @@ fn label_of(root: &Path, platform: Platform, stem: &str, rom: &Path) -> Option<P
     Some(crate::ps1::disc_label(root, &first)).filter(|l| l.is_file())
 }
 
+/// Takes the ROM `rom` of a `platform` game off the card, and nothing else of the game's: its
+/// save, its save states and its label stay where they are. Only a file a scan would have made
+/// a cart of is taken, one straight in the system's folder under `root` that the system reads;
+/// a PlayStation game is a set of files, and none of them is. A ROM that is gone already is no
+/// error.
+pub fn remove_rom(root: &Path, platform: Platform, rom: &Path) -> std::io::Result<()> {
+    let dir = root.join("Games").join(platform.dir_name());
+    let a_cart = platform != Platform::Ps1
+        && rom.parent() == Some(dir.as_path())
+        && !is_hidden(rom)
+        && platform.accepts(rom);
+    if !a_cart {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is no game of the card's", rom.display()),
+        ));
+    }
+    // a folder named as a ROM fails here, with everything in it left alone
+    match std::fs::remove_file(rom) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    // gone for good before the shelf says so: a power cut must not bring it back
+    crate::atomic::sync_dir(rom);
+    Ok(())
+}
+
 pub fn sort_key(stem: &str) -> (u8, String) {
     (group_of(stem), stem.to_uppercase())
 }

@@ -8,7 +8,10 @@ use omega_ui::Millis;
 
 use super::conf::RommConf;
 use super::game::Game;
-use super::jobs::{Issue, Keep, NoRomm, PairFail, Pulled, RommEvent, RommJob, RommJobs, Trouble};
+use super::jobs::{
+    Issue, Keep, Needed, NoRomm, PairFail, Pulled, RommEvent, RommJob, RommJobs, Trouble,
+};
+use super::pending::Pending;
 
 /// How long a game waits for its save before it goes on with the one on the card.
 pub const PULL_WAIT_MS: Millis = 5_000;
@@ -68,6 +71,10 @@ pub struct Saves {
     /// One that opens with the save on the card for all that.
     as_is: Option<Game>,
     installed: Vec<(Platform, String)>,
+    /// How many times the worker was asked whether a game may leave the card.
+    removes: u64,
+    /// Its last answer to that, with the number of the asking it is for.
+    removable: Option<(u64, Option<Needed>)>,
 }
 
 impl Saves {
@@ -109,6 +116,8 @@ impl Saves {
             conflict: None,
             as_is: None,
             installed: Vec::new(),
+            removes: 0,
+            removable: None,
         }
     }
 
@@ -225,6 +234,40 @@ impl Saves {
 
     pub(crate) fn take_installed(&mut self) -> Vec<(Platform, String)> {
         std::mem::take(&mut self.installed)
+    }
+
+    /// Asks the worker whether `game`'s ROM may leave the card, and gives the ticket
+    /// `take_removable` answers to; None where there is no worker, and so nothing that needs it.
+    /// A worker is asked paired or not: a pairing lost a moment ago can leave a call under way.
+    pub(crate) fn ask_remove(&mut self, game: Game) -> Option<u64> {
+        if !self.live {
+            return None;
+        }
+        self.removes += 1;
+        self.removable = None;
+        self.jobs.ask(RommJob::Remove {
+            game,
+            ticket: self.removes,
+            paired: self.paired(),
+        });
+        Some(self.removes)
+    }
+
+    /// What the worker said to the asking `ticket`, once it has: why the ROM is needed still, or
+    /// that it is not. Said once.
+    pub(crate) fn take_removable(&mut self, ticket: u64) -> Option<Option<Needed>> {
+        let (_, needed) = self.removable.take_if(|(asked, _)| *asked == ticket)?;
+        Some(needed)
+    }
+
+    /// `game`'s ROM has left the card: it comes off the list of saves to send, so that no save
+    /// is sent whose ROM Grout cannot read. The list is the worker's to change where there is
+    /// one; with none it is changed on the card, for a worker a later pairing makes.
+    pub(crate) fn removed(&mut self, root: &Path, game: &Game) {
+        match self.live {
+            true => self.jobs.ask(RommJob::Removed(game.clone())),
+            false => Pending::load(root).sent(game, 0),
+        }
     }
 
     /// Writes a server just typed to the card.
@@ -399,6 +442,7 @@ impl Saves {
                 self.progress = (done < total).then_some((done, total));
             }
             RommEvent::Installed { platform, stem } => self.installed.push((platform, stem)),
+            RommEvent::Removable { ticket, needed, .. } => self.removable = Some((ticket, needed)),
         }
     }
 

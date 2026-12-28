@@ -30,6 +30,7 @@ mod sync_bluetooth;
 mod sync_clock;
 mod sync_controls;
 mod sync_core_picker;
+mod sync_delete;
 mod sync_disc;
 mod sync_hud;
 mod sync_info;
@@ -53,6 +54,7 @@ use sync_bluetooth::{sync_bluetooth, BluetoothTexes};
 use sync_clock::{sync_clock, Clocks};
 use sync_controls::sync_controls;
 use sync_core_picker::sync_core_picker;
+use sync_delete::sync_delete;
 use sync_disc::{sync_disc, DiscTexes};
 use sync_hud::{sync_hud, HudTexes};
 use sync_info::{sync_info, InfoTexes};
@@ -112,6 +114,7 @@ pub struct Frontend {
     labels: Baked<(ListView, u8)>,
     romm: Baked<(crate::screens::romm::RommView, u8)>,
     controls: Baked<(crate::screens::controls::ControlsView, u8)>,
+    delete: Baked<(crate::screens::delete::DeleteView, u8)>,
     background: Baked<(ListView, u8)>,
     /// The POWER menu's panel and the one shown after its choice.
     power: PowerPanels,
@@ -201,6 +204,7 @@ impl Frontend {
             labels: Baked::default(),
             romm: Baked::default(),
             controls: Baked::default(),
+            delete: Baked::default(),
             background: Baked::default(),
             power: PowerPanels::default(),
             backdrop: BackdropTex::default(),
@@ -351,6 +355,7 @@ impl Frontend {
         sync_keyboard(self.session.app_mut(), compositor, &mut self.keyboard);
         sync_info(self.session.app_mut(), compositor, &mut self.info);
         sync_controls(self.session.app_mut(), compositor, &mut self.controls);
+        sync_delete(self.session.app_mut(), compositor, &mut self.delete);
         sync_labels(self.session.app_mut(), compositor, &mut self.labels);
         sync_romm(self.session.app_mut(), compositor, &mut self.romm);
         sync_background(

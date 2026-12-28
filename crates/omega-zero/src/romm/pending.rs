@@ -1,6 +1,7 @@
 //! The games whose saves have yet to reach RomM, one `<system>/<file>` to a line. A game is on
 //! the card's list before its save is sent and off it once RomM has it, so a save made away from
-//! the network, or cut off by the power switch, goes up later.
+//! the network, or cut off by the power switch, goes up later. A game deleted from the card
+//! comes off it too: Grout cannot read a save whose ROM has gone.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

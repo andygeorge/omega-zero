@@ -60,6 +60,8 @@ is the most useful thing you can send.
   disc in, and the game resumes with the disc that was in the drive.
 - Resume on boot, save states with a switcher, rewind (not on the PlayStation), fast-forward,
   and turbo buttons on the Game Boys and the NES.
+- Y on the shelf deletes a game's ROM from the card and keeps its save, save states and label
+  (not for PlayStation games).
 - Link play between two handhelds over Wi-Fi, for Game Boy and GBA games: Pokémon trades,
   Advance Wars, Mario Kart and Tetris.
 - Settings on START, in windows in the style of Mega Man Zero's menus that slide from screen to

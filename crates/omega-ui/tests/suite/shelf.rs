@@ -376,6 +376,100 @@ fn scroll_never_overshoots_the_cart_it_lands_on() {
     }
 }
 
+/// A shelf of `n` carts with a face each, on the cart at `on`.
+fn faced_shelf_on(n: usize, on: usize) -> Shelf {
+    let mut s = shelf_with(n);
+    s.set_faces((0..n).map(|i| TexId::from_raw(700 + i)).collect());
+    s.select(on);
+    s
+}
+
+/// Each cart of the row with the face it is drawn on.
+fn row_of(s: &Shelf) -> Vec<(String, Option<TexId>)> {
+    s.carts
+        .iter()
+        .map(|c| (c.stem.clone(), s.find(&c.stem).and_then(|(_, face)| face)))
+        .collect()
+}
+
+#[test]
+fn a_cart_taken_off_the_row_leaves_the_shelf_on_the_cart_it_was_on() {
+    let face = |i: usize| Some(TexId::from_raw(700 + i));
+    // one that stands before the cart the shelf is on, and one that stands after it
+    for (taken, on_after) in [(0, 1), (3, 2)] {
+        let mut s = faced_shelf_on(4, 2);
+        let (cart, its_face) = s.remove(taken).expect("a cart was there");
+        assert_eq!(cart.stem, format!("Game {taken}"));
+        assert_eq!(its_face, face(taken));
+        assert_eq!(s.carts[s.index].stem, "Game 2", "taken {taken}");
+        assert_eq!(s.index, on_after, "taken {taken}");
+        assert_eq!(
+            s.scroll, on_after as f32,
+            "the row slides to where it already is"
+        );
+        let left: Vec<_> = (0..4)
+            .filter(|i| *i != taken)
+            .map(|i| (format!("Game {i}"), face(i)))
+            .collect();
+        assert_eq!(row_of(&s), left, "a cart is drawn on another's face");
+    }
+}
+
+#[test]
+fn taking_the_cart_the_shelf_is_on_puts_it_on_the_next_or_on_the_last() {
+    let mut s = faced_shelf_on(3, 1);
+    s.remove(1);
+    assert_eq!(
+        s.carts[s.index].stem, "Game 2",
+        "not the cart that stood after it"
+    );
+    s.remove(1);
+    assert_eq!((s.index, s.carts[s.index].stem.as_str()), (0, "Game 0"));
+    s.remove(0);
+    assert!(s.carts.is_empty());
+    assert_eq!(s.index, 0);
+    let mut out = Vec::new();
+    s.draw(0.0, &mut out);
+    assert!(out.is_empty(), "an emptied shelf draws {out:?}");
+}
+
+#[test]
+fn a_cart_that_is_not_on_the_row_is_not_taken_off_it() {
+    let mut s = faced_shelf_on(2, 1);
+    assert!(s.remove(2).is_none());
+    assert_eq!((s.carts.len(), s.index), (2, 1));
+}
+
+#[test]
+fn a_held_direction_lets_go_when_a_cart_is_taken() {
+    let mut s = faced_shelf_on(4, 0);
+    s.hold_right(0);
+    s.remove(3);
+    let on = s.index;
+    s.tick(10_000);
+    assert_eq!(s.index, on, "the row went on scrolling");
+}
+
+#[test]
+fn a_cart_with_no_face_yet_is_taken_off_a_row_whose_others_have_theirs() {
+    let mut s = faced_shelf_on(2, 0);
+    s.carts.push(Cart {
+        platform: Platform::Gba,
+        stem: "Late".into(),
+        rom: "Games/GBA/Late.gba".into(),
+        label: None,
+        code: String::new(),
+        shell: None,
+        title: "LATE".into(),
+    });
+    let (cart, face) = s.remove(2).expect("the pushed cart");
+    assert_eq!((cart.stem.as_str(), face), ("Late", None));
+    assert_eq!(row_of(&s).len(), 2);
+    let mut out = Vec::new();
+    s.draw(0.0, &mut out);
+    assert!(!out.is_empty());
+}
+
 #[test]
 fn an_empty_shelf_is_inert() {
     let mut s = shelf_with(0);
@@ -886,6 +980,20 @@ fn a_snes_row_stands_each_cart_as_its_own_shell_at_its_own_size() {
             Some(CartModel::Snes(SnesShell::Ntsc)),
         ]
     );
+}
+
+#[test]
+fn a_cart_taken_off_a_row_of_several_shells_leaves_each_other_cart_its_own() {
+    for taken in 0..3 {
+        let mut s = snes_shelf();
+        let mut shells: Vec<_> = (0..3).map(|i| s.model_at(i)).collect();
+        assert_ne!(shells[0], shells[1], "the row is of one shell");
+        s.remove(taken).expect("a cart was there");
+        shells.remove(taken);
+        shells.push(None);
+        let left: Vec<_> = (0..3).map(|i| s.model_at(i)).collect();
+        assert_eq!(left, shells, "taken {taken}");
+    }
 }
 
 #[test]
