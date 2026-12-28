@@ -403,7 +403,11 @@ lit
 look game-gb
 tap l1
 wait 30
+tap l1
+wait 30
 look game-gb-stretch
+tap r1
+wait 30
 tap r1
 wait 30
 hold power 80

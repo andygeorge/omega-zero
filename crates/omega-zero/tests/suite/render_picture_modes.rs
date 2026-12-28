@@ -184,9 +184,12 @@ fn l_fills_the_panel_and_r_gives_back_the_centred_picture() {
         "actual size has something above the picture"
     );
 
-    input.0.push_back(vec![RawEvent::Down(Btn::L1)]);
-    f.advance(&mut input);
-    input.0.push_back(vec![RawEvent::Up(Btn::L1)]);
+    for _ in 0..2 {
+        input.0.push_back(vec![RawEvent::Down(Btn::L1)]);
+        f.advance(&mut input);
+        input.0.push_back(vec![RawEvent::Up(Btn::L1)]);
+        f.advance(&mut input);
+    }
     run_for(&mut f, &mut input, 1.0);
     f.compose(&mut c);
     let stretched = c.read_frame();
@@ -208,9 +211,12 @@ fn l_fills_the_panel_and_r_gives_back_the_centred_picture() {
     let (w, h, close) = zoom(&actual, &stretched, 300, 200, 90, 60, 6);
     write_png("picture-zoom", w, h, &close);
 
-    input.0.push_back(vec![RawEvent::Down(Btn::R1)]);
-    f.advance(&mut input);
-    input.0.push_back(vec![RawEvent::Up(Btn::R1)]);
+    for _ in 0..2 {
+        input.0.push_back(vec![RawEvent::Down(Btn::R1)]);
+        f.advance(&mut input);
+        input.0.push_back(vec![RawEvent::Up(Btn::R1)]);
+        f.advance(&mut input);
+    }
     run_for(&mut f, &mut input, 1.0);
     f.compose(&mut c);
     let back = c.read_frame();

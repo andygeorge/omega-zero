@@ -11,10 +11,20 @@ fn area(r: [f32; 4], c: Canvas) -> f32 {
     w.max(0.0) * h.max(0.0)
 }
 
+const GB_WINDOW: [f32; 4] = [40.0 / 240.0, 8.0 / 160.0, 160.0 / 240.0, 144.0 / 160.0];
+
+/// Whether `mode` draws `platform`'s picture in its own shape, off the GBA screen's layout.
+fn keeps_its_shape(platform: Platform, mode: VideoMode) -> bool {
+    matches!(platform, Platform::Gb | Platform::Gbc) && mode == VideoMode::Aspect
+}
+
 #[test]
-fn on_720x480_every_picture_is_the_whole_canvas_as_it_always_was() {
+fn on_720x480_every_picture_but_a_game_boy_s_own_shape_is_the_whole_canvas() {
     for platform in PLATFORMS {
         for mode in MODES {
+            if keeps_its_shape(platform, mode) {
+                continue;
+            }
             let s = screen_on(Canvas::WIDE, platform, mode);
             assert_eq!(
                 s.view.rect,
@@ -88,6 +98,109 @@ fn on_720x720_the_3x_frame_stands_above_the_middle_between_two_bands() {
 }
 
 #[test]
+fn a_game_boy_game_kept_to_its_shape_is_as_tall_as_its_screen_on_every_canvas() {
+    for platform in [Platform::Gb, Platform::Gbc] {
+        for (c, rect, bands) in [
+            (
+                Canvas::FOUR_THREE,
+                [54.0, 0.0, 533.0, 480.0],
+                vec![[0.0, 0.0, 54.0, 480.0], [587.0, 0.0, 53.0, 480.0]],
+            ),
+            (
+                Canvas::WIDE,
+                [94.0, 0.0, 533.0, 480.0],
+                vec![[0.0, 0.0, 94.0, 480.0], [627.0, 0.0, 93.0, 480.0]],
+            ),
+            (
+                Canvas::SQUARE,
+                [94.0, 90.0, 533.0, 480.0],
+                vec![
+                    [0.0, 0.0, 720.0, 90.0],
+                    [0.0, 570.0, 720.0, 150.0],
+                    [0.0, 90.0, 94.0, 480.0],
+                    [627.0, 90.0, 93.0, 480.0],
+                ],
+            ),
+        ] {
+            let s = screen_on(c, platform, VideoMode::Aspect);
+            assert_eq!(s.view.rect, rect, "{platform:?} {c:?}");
+            let [_, _, w, h] = s.view.rect;
+            assert!(
+                (w / h - 160.0 / 144.0).abs() < 0.002,
+                "{platform:?} {c:?}: {w}x{h} is not the Game Boy's 10:9"
+            );
+            assert_eq!(
+                s.view.uv, GB_WINDOW,
+                "{platform:?} {c:?}: the frame's border is drawn with the picture"
+            );
+            assert_eq!(
+                picture_rect(platform, s.view),
+                rect,
+                "{platform:?} {c:?}: the view is not all picture"
+            );
+            assert_eq!(
+                s.view.filter,
+                Filter::Sharp,
+                "{platform:?} {c:?}: this is no scale for the 3x mask"
+            );
+            assert_eq!(s.bands, bands, "{platform:?} {c:?}");
+            assert_eq!(
+                s.still,
+                screen_on(c, platform, VideoMode::Actual).still,
+                "{platform:?} {c:?}: a screenshot is shown at its own size"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_size_up_is_no_smaller_and_a_screenshot_hides_all_of_the_game_behind_it() {
+    for c in Canvas::ALL {
+        for platform in PLATFORMS {
+            let mut last = 0.0;
+            for mode in MODES {
+                let s = screen_on(c, platform, mode);
+                let at = format!("{c:?} {platform:?} {mode:?}");
+                let [_, _, w, h] = picture_rect(platform, s.view);
+                assert!(
+                    w * h >= last,
+                    "{at}: the picture is smaller than the size below"
+                );
+                last = w * h;
+
+                let [x, y, w, h] = s.view.rect;
+                let [sx, sy, sw, sh] = s.still.rect;
+                assert!(
+                    sx <= x && sy <= y && sx + sw >= x + w && sy + sh >= y + h,
+                    "{at}: the game shows round the screenshot drawn over it"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gba_game_has_no_other_shape_to_be_kept_to() {
+    for c in Canvas::ALL {
+        assert_eq!(
+            screen_on(c, Platform::Gba, VideoMode::Aspect),
+            screen_on(c, Platform::Gba, VideoMode::Actual),
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
+fn l1_and_r1_step_a_game_boy_picture_through_its_three_sizes_and_stop_at_the_ends() {
+    assert_eq!(VideoMode::Actual.larger(), VideoMode::Aspect);
+    assert_eq!(VideoMode::Aspect.larger(), VideoMode::Stretch);
+    assert_eq!(VideoMode::Stretch.larger(), VideoMode::Stretch);
+    assert_eq!(VideoMode::Stretch.smaller(), VideoMode::Aspect);
+    assert_eq!(VideoMode::Aspect.smaller(), VideoMode::Actual);
+    assert_eq!(VideoMode::Actual.smaller(), VideoMode::Actual);
+}
+
+#[test]
 fn the_picture_and_its_bands_cover_every_canvas_exactly_once() {
     for c in Canvas::ALL {
         for platform in PLATFORMS {
@@ -120,6 +233,10 @@ fn the_picture_is_the_game_s_own_window_inside_its_view() {
     assert_eq!(
         at(Canvas::FOUR_THREE, Platform::Gbc, VideoMode::Stretch),
         [0.0, 0.0, 640.0, 480.0]
+    );
+    assert_eq!(
+        at(Canvas::FOUR_THREE, Platform::Gbc, VideoMode::Aspect),
+        [54.0, 0.0, 533.0, 480.0]
     );
     assert_eq!(
         at(Canvas::WIDE, Platform::Gb, VideoMode::Actual),
