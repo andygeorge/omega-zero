@@ -33,8 +33,10 @@ const STOPPING: Duration = Duration::from_millis(100);
 /// Seconds Grout gives one request.
 const API_TIMEOUT: u64 = 10;
 
-/// RomM's names for the systems whose games sync. The Super Famicom has one of its own.
-const SLUGS: [&str; 5] = ["gb", "gbc", "gba", "snes", "sfam"];
+/// RomM's names for the systems whose games sync. The Super Famicom has one of its own. A system
+/// firmware.toml lists for installs alone is not among them: Grout takes a game sent for it all
+/// the same, and is asked to fetch no list of its games and to scan none of them.
+pub const SLUGS: [&str; 5] = ["gb", "gbc", "gba", "snes", "sfam"];
 
 /// Which save a conflict is settled with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,7 +83,8 @@ pub enum Unsynced {
     Unpaired,
     Offline,
     Skipped,
-    /// The core the game runs on keeps its save as Grout cannot read it.
+    /// The core the game runs on keeps its save as Grout cannot read it, or the saves of its
+    /// system stay on the card.
     Unsupported,
     NotInRomm,
     /// RomM's only save of it is from before it kept them by console.
@@ -1116,7 +1119,7 @@ impl Runner {
         }
     }
 
-    /// Turns on the systems omega-zero plays, under the folder names the server gives them, and
+    /// Turns on the systems whose games sync, under the folder names the server gives them, and
     /// says whether any was off: its games are fetched by the next refresh only.
     fn map_platforms(&mut self) -> bool {
         let platforms = match self.quick("library.platforms", json!({ "all": true })) {

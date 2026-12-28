@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use omega_store::{write_selected_core, Core, Platform, StateRing};
-use omega_zero::romm::jobs::{spawn, Runner, Work};
+use omega_zero::romm::jobs::{spawn, Runner, Work, SLUGS};
 use omega_zero::romm::pending::{Pending, PENDING};
 use omega_zero::romm::{
     pull, Engine, Game, GroutError, Issue, Keep, NoRomm, PairFail, Protocol, Pulled, Reply,
@@ -1207,6 +1207,134 @@ fn an_installed_game_is_told_by_its_shelf() {
     assert!(news
         .iter()
         .any(|e| matches!(e, RommEvent::Issues(i) if i[0].trouble == Trouble::InstallFailed)));
+}
+
+#[test]
+fn a_game_sent_for_a_system_that_does_not_sync_is_told_by_its_shelf() {
+    let mut r = rig().up();
+    let (id, _) = r.fake.last("installs.watch");
+    for platform in [Platform::Nes, Platform::Md, Platform::Pce] {
+        let rom = r.root.path().join("Games").join(platform.dir_name());
+        for ext in platform.extensions() {
+            let file = format!("New.{ext}");
+            let event = json!({
+                "type": "install", "state": "done", "name": "New", "launch_path": rom.join(&file),
+            });
+            r.runner.work(Work::Event(id, event));
+            let installed = RommEvent::Installed {
+                platform,
+                stem: "New".into(),
+            };
+            assert!(r.news().contains(&installed), "{file}");
+        }
+    }
+}
+
+/// Each system RomM may send a game of: its name to RomM, its shelf, and whether its saves sync.
+const SENT: [(&str, Platform, bool); 9] = [
+    ("gb", Platform::Gb, true),
+    ("gbc", Platform::Gbc, true),
+    ("gba", Platform::Gba, true),
+    ("snes", Platform::Snes, true),
+    ("sfam", Platform::Snes, true),
+    ("nes", Platform::Nes, false),
+    ("famicom", Platform::Nes, false),
+    ("genesis", Platform::Md, false),
+    ("tg16", Platform::Pce, false),
+];
+
+/// The rows of the card's description under `[platforms]`, as they are written.
+fn described() -> Vec<&'static str> {
+    omega_zero::romm::grout::DEFINITION
+        .split_once("\n[platforms]\n")
+        .expect("the description names its systems")
+        .1
+        .lines()
+        .take_while(|l| !l.starts_with('['))
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+#[test]
+fn the_card_is_described_with_saves_for_the_systems_that_sync_and_no_others() {
+    let root = card();
+    let definition = omega_zero::romm::grout::DEFINITION;
+    // Grout reads the description as TOML and this test reads it as text, so each row is held to
+    // the one way of writing it: a row spaced another way, or one in a table of its own, fails
+    let rows: Vec<String> = SENT
+        .iter()
+        .map(|(slug, platform, syncs)| {
+            let dir = platform.dir_name();
+            match syncs {
+                true => format!("{slug} = {{ roms = [\"{dir}\"], saves = [\"{dir}\"] }}"),
+                false => format!("{slug} = {{ roms = [\"{dir}\"] }}"),
+            }
+        })
+        .collect();
+    assert_eq!(described(), rows);
+    let tables = definition
+        .lines()
+        .filter(|l| l.trim_start().starts_with('[') && l.contains("platforms"))
+        .count();
+    assert_eq!(
+        tables, 1,
+        "a system is described outside the rows read here"
+    );
+    // under the other layout Grout looks for a save beside its game, `saves` in its row or none
+    assert!(definition.contains("\nlayout = { value = \"per-emulator\" }\n"));
+
+    let syncing: Vec<&str> = SENT.iter().filter(|s| s.2).map(|s| s.0).collect();
+    assert_eq!(syncing, SLUGS, "a system has a saves folder and no sync");
+    for (slug, platform, syncs) in SENT {
+        let file = format!("A.{}", platform.extensions()[0]);
+        let game = Game::new(platform, &PathBuf::from(file)).unwrap();
+        assert_eq!(
+            game.runtime(root.path()).is_some(),
+            syncs,
+            "{slug}: Grout is asked for its save just when it has a saves folder"
+        );
+    }
+    for platform in Platform::ALL {
+        let sent = SENT.iter().any(|s| s.1 == platform);
+        // the PlayStation is the one system the card is described as taking no game of
+        assert_eq!(sent, platform != Platform::Ps1, "{platform:?}");
+    }
+}
+
+#[test]
+fn a_game_of_a_system_that_does_not_sync_never_has_its_save_asked_after() {
+    let mut r = rig().up();
+    let before = r.fake.count("sync.run");
+    for (n, (platform, file)) in [
+        (Platform::Nes, "A.nes"),
+        (Platform::Md, "A.md"),
+        (Platform::Pce, "A.pce"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for dir in ["Games", "Saves"] {
+            std::fs::create_dir_all(r.root.path().join(dir).join(platform.dir_name())).unwrap();
+        }
+        let game = r.game(platform, file);
+        r.write_sav(&game, b"the card's own");
+        let srm = r.sav(&game).with_extension("srm");
+        std::fs::write(&srm, b"the core's own").unwrap();
+        r.ask(RommJob::Pull(game.clone(), n as u64));
+        assert_eq!(r.ready(), [Pulled::Not(Unsynced::Unsupported)], "{file}");
+        r.ask(RommJob::Push(game.clone()));
+        r.ask(RommJob::Free);
+        r.ask(RommJob::Resolve(game.clone(), Keep::Romm));
+        r.ask(RommJob::Resolve(game.clone(), Keep::Card));
+        r.ask(RommJob::SyncAll { migrate: true });
+        r.later(400);
+        assert_eq!(std::fs::read(r.sav(&game)).unwrap(), b"the card's own");
+        assert_eq!(std::fs::read(&srm).unwrap(), b"the core's own", "{file}");
+        assert_eq!(r.pending(), "", "{file} is still to be sent");
+    }
+    assert_eq!(r.fake.count("sync.run"), before);
+    assert_eq!(r.fake.count("sync.resolve"), 0);
+    assert!(!r.root.path().join("Config/.grout-pull").exists());
 }
 
 #[test]
