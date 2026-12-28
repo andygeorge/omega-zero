@@ -8,11 +8,28 @@ set -u
 CONFIG="${OMEGA_ROOT:-/mnt/sdcard}/Config"
 RUN="${AGS_RUN:-/run}"
 SSH_DIR="${AGS_SSH_DIR:-/root/.ssh}"
+MOUNTS="${AGS_MOUNTS:-/proc/mounts}"
+
+# Newer versions of BaseOS mount / read-only, and /root has no .ssh there. root's home is then a
+# copy of it in RAM, mounted over /root until the next boot, when the keys are added again from
+# the card. It is not kept on /data: a key taken off the card would live on there, and a file
+# open in it would keep /data from being unmounted cleanly at power-off. With / writable, or the
+# copy mounted already, this does nothing.
+writable_home() {
+	home="${SSH_DIR%/*}"
+	copy="$RUN/omega-root"
+	grep -q '^[^ ]* / [^ ]* ro[, ]' "$MOUNTS" || return 0
+	! grep -qF " $home " "$MOUNTS" || return 0
+	# left by a start whose mount failed
+	rm -rf "$copy"
+	cp -a "$home" "$copy" && mount --bind "$copy" "$home"
+}
 
 # Adds the keys root does not have yet. It never takes one away, so an empty file or a lost
 # card locks nobody out.
 add_keys() {
 	keys="$SSH_DIR/authorized_keys"
+	writable_home || return 1
 	mkdir -p "$SSH_DIR" && touch "$keys" || return 1
 	# dropbear ignores keys that others may write
 	chmod 700 "$SSH_DIR" && chmod 600 "$keys" || return 1
