@@ -29,6 +29,13 @@ gbc = { roms = ["GBC"], saves = ["GBC"] }
 gba = { roms = ["GBA"], saves = ["GBA"] }
 snes = { roms = ["SNES"], saves = ["SNES"] }
 sfam = { roms = ["SNES"], saves = ["SNES"] }
+# Installs only: RomM may send a game of these, and its save stays on the card. With no `saves`
+# Grout has no folder to read or write a save of theirs in, and game.rs names it no runtime. The
+# Famicom has a name of its own to RomM, as the Super Famicom has.
+nes = { roms = ["NES"] }
+famicom = { roms = ["NES"] }
+genesis = { roms = ["MD"] }
+tg16 = { roms = ["PCE"] }
 
 [devices]
 default = "generic"
