@@ -23,7 +23,10 @@ gilrs = { workspace = true, optional = true }
 libloading = { workspace = true }
 lz4_flex = { workspace = true }
 png = { workspace = true }
+serde_json = { workspace = true }
+qrcode = { workspace = true }
 
 [dev-dependencies]
+rqrr = "0.11"
 omega-gfx = { path = "../omega-gfx", default-features = false, features = ["test-support"] }
 tempfile = { workspace = true }

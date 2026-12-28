@@ -14,6 +14,7 @@ pub mod labels;
 pub mod lone;
 pub mod network;
 pub mod power;
+pub mod romm;
 pub mod settings;
 pub mod shelf;
 pub mod ssh;

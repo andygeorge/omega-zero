@@ -14,6 +14,9 @@ use crate::ffi::*;
 use crate::link::Link;
 use crate::rumble::Rumble;
 
+/// How long the clock of a Game Boy cart is after its save, as mGBA, VBA-M and SameBoy write it.
+const GB_CLOCK: usize = 48;
+
 static LIVE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -756,6 +759,30 @@ impl LibretroCore {
         unsafe { (self.api.unload_game)() };
         self.loaded = false;
     }
+
+    fn memory(&self, id: c_uint) -> Option<&[u8]> {
+        let data = unsafe { (self.api.get_memory_data)(id) };
+        let len = unsafe { (self.api.get_memory_size)(id) };
+        if data.is_null() || len == 0 {
+            return None;
+        }
+        Some(unsafe { std::slice::from_raw_parts(data as *const u8, len) })
+    }
+
+    fn memory_mut(&mut self, id: c_uint) -> Option<&mut [u8]> {
+        let data = unsafe { (self.api.get_memory_data)(id) };
+        let len = unsafe { (self.api.get_memory_size)(id) };
+        if data.is_null() || len == 0 {
+            return None;
+        }
+        Some(unsafe { std::slice::from_raw_parts_mut(data as *mut u8, len) })
+    }
+
+    /// The clock of a Game Boy cart that has one. Other clocks, such as that of the SNES's
+    /// S-RTC, are of other sizes and stay out of the save.
+    fn clock(&self) -> Option<&[u8]> {
+        self.memory(MEMORY_RTC).filter(|c| c.len() == GB_CLOCK)
+    }
 }
 
 impl Drop for LibretroCore {
@@ -882,22 +909,26 @@ impl RetroCore for LibretroCore {
     }
 
     fn save_ram(&self) -> Option<Vec<u8>> {
-        let data = unsafe { (self.api.get_memory_data)(MEMORY_SAVE_RAM) };
-        let len = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) };
-        if data.is_null() || len == 0 {
-            return None;
+        let mut sav = self.memory(MEMORY_SAVE_RAM)?.to_vec();
+        // the core's buffer is all 0xFF until the game first sets its clock
+        if let Some(clock) = self.clock().filter(|c| c.iter().any(|b| *b != 0xff)) {
+            sav.extend_from_slice(clock);
         }
-        Some(unsafe { std::slice::from_raw_parts(data as *const u8, len) }.to_vec())
+        Some(sav)
     }
 
     fn load_save_ram(&mut self, data: &[u8]) -> Result<(), CoreError> {
-        let dst = unsafe { (self.api.get_memory_data)(MEMORY_SAVE_RAM) };
-        let len = unsafe { (self.api.get_memory_size)(MEMORY_SAVE_RAM) };
-        if dst.is_null() || len == 0 {
+        let Some(ram) = self.memory_mut(MEMORY_SAVE_RAM) else {
             return Err(CoreError::Unsupported("core exposes no save ram".into()));
+        };
+        let n = ram.len().min(data.len());
+        ram[..n].copy_from_slice(&data[..n]);
+        let rest = &data[n..];
+        if rest.len() == GB_CLOCK && self.clock().is_some() {
+            if let Some(clock) = self.memory_mut(MEMORY_RTC) {
+                clock.copy_from_slice(rest);
+            }
         }
-        let n = len.min(data.len());
-        unsafe { ptr::copy_nonoverlapping(data.as_ptr(), dst as *mut u8, n) };
         Ok(())
     }
 

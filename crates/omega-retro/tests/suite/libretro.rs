@@ -8,7 +8,10 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn dylib() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/mgba_libretro.dylib")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../vendor/mgba_libretro.{}",
+        std::env::consts::DLL_EXTENSION
+    ))
 }
 
 fn test_core() -> Option<LibretroCore> {
@@ -139,4 +142,102 @@ fn the_bios_intro_plays_when_a_bios_is_present() {
         lit * 2 > all,
         "{lit} of {all} pixels are lit: the rom is already painting and the intro was skipped"
     );
+}
+
+const RTC_SRAM: usize = 0x2000;
+
+/// A Game Boy Color cart that does nothing, of `mbc`: 0x10 is an MBC3 with a clock, 0x13 one
+/// without.
+fn gbc_rom(name: &str, mbc: u8) -> PathBuf {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xc3, 0x50, 0x01]);
+    rom[0x104..0x108].copy_from_slice(&[0xce, 0xed, 0x66, 0x66]);
+    rom[0x134..0x13d].copy_from_slice(b"OMEGA RTC");
+    rom[0x147] = mbc;
+    rom[0x149] = 0x02;
+    rom[0x14d] = rom[0x134..0x14d]
+        .iter()
+        .fold(0u8, |a, b| a.wrapping_sub(*b).wrapping_sub(1));
+    rom[0x150..0x152].copy_from_slice(&[0x18, 0xfe]);
+    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&p, rom).expect("write gbc rom");
+    p
+}
+
+fn rtc_sav(days: u32) -> Vec<u8> {
+    let mut sav = vec![0x5a; RTC_SRAM];
+    let regs = [12u32, 34, 5, days, 0];
+    for r in regs.iter().chain(regs.iter()) {
+        sav.extend_from_slice(&r.to_le_bytes());
+    }
+    sav.extend_from_slice(&1_700_000_000u64.to_le_bytes());
+    sav
+}
+
+fn booted_with(rom: &Path, sav: &[u8]) -> Option<LibretroCore> {
+    let mut c = test_core()?;
+    c.load(rom).unwrap();
+    c.load_save_ram(sav).unwrap();
+    for _ in 0..5 {
+        c.run_frame(ButtonMask::default());
+    }
+    Some(c)
+}
+
+#[test]
+fn a_cartridge_clock_rides_along_in_the_save_ram() {
+    let _g = lock();
+    let sav = rtc_sav(100);
+    let Some(c) = booted_with(&gbc_rom("omega-rtc.gbc", 0x10), &sav) else {
+        return;
+    };
+    assert_eq!(c.save_ram().as_deref(), Some(&sav[..]));
+}
+
+/// Reads the day off the cart's clock, as a game does, and leaves it at the start of its save.
+const READ_DAY: [u8; 32] = [
+    0x3e, 0x0a, 0xea, 0x00, 0x00, // the save RAM and clock on
+    0xaf, 0xea, 0x00, 0x60, 0x3c, 0xea, 0x00, 0x60, // latch the clock
+    0x3e, 0x0b, 0xea, 0x00, 0x40, 0xfa, 0x00, 0xa0, 0x47, // the day's low byte
+    0xaf, 0xea, 0x00, 0x40, 0x78, 0xea, 0x00, 0xa0, // to the save
+    0x18, 0xfe,
+];
+
+#[test]
+fn the_cartridge_clock_in_a_save_reaches_the_game() {
+    let _g = lock();
+    let path = gbc_rom("omega-rtc-days.gbc", 0x10);
+    let mut rom = std::fs::read(&path).unwrap();
+    rom[0x150..0x150 + READ_DAY.len()].copy_from_slice(&READ_DAY);
+    std::fs::write(&path, rom).unwrap();
+    let day = |days| {
+        let core = booted_with(&path, &rtc_sav(days))?;
+        Some(core.save_ram().unwrap()[0])
+    };
+    let Some(first) = day(100) else {
+        return;
+    };
+    // both have run on since the save was made, by the same days
+    assert_eq!(day(150).unwrap().wrapping_sub(first), 50);
+}
+
+#[test]
+fn a_save_from_before_the_clock_was_kept_still_loads() {
+    let _g = lock();
+    let sav = vec![0x5a; RTC_SRAM];
+    let Some(c) = booted_with(&gbc_rom("omega-rtc-old.gbc", 0x10), &sav) else {
+        return;
+    };
+    let got = c.save_ram().unwrap();
+    assert_eq!(&got[..RTC_SRAM], &sav[..]);
+    assert_eq!(got.len(), RTC_SRAM, "a clock no game has set was saved");
+}
+
+#[test]
+fn a_cart_with_no_clock_saves_only_its_ram() {
+    let _g = lock();
+    let Some(c) = booted_with(&gbc_rom("omega-no-rtc.gbc", 0x13), &rtc_sav(100)) else {
+        return;
+    };
+    assert_eq!(c.save_ram(), Some(vec![0x5a; RTC_SRAM]));
 }

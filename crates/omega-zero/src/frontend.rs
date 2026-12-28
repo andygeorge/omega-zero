@@ -39,6 +39,7 @@ mod sync_link;
 mod sync_network;
 mod sync_opening;
 mod sync_power;
+mod sync_romm;
 mod sync_settings;
 mod sync_start_notice;
 mod sync_switcher;
@@ -61,6 +62,7 @@ use sync_link::{sync_link, LinkTexes};
 use sync_network::{sync_network, NetworkTexes};
 use sync_opening::{sync_opening, TerminalRows};
 use sync_power::{sync_power, PowerPanels};
+use sync_romm::sync_romm;
 use sync_settings::{sync_settings, SettingsTexes};
 use sync_start_notice::sync_start_notice;
 use sync_switcher::{sync_switcher, Switcher};
@@ -108,6 +110,7 @@ pub struct Frontend {
     keyboard: KeyboardTexes,
     info: InfoTexes,
     labels: Baked<(ListView, u8)>,
+    romm: Baked<(crate::screens::romm::RommView, u8)>,
     controls: Baked<(crate::screens::controls::ControlsView, u8)>,
     background: Baked<(ListView, u8)>,
     /// The POWER menu's panel and the one shown after its choice.
@@ -196,6 +199,7 @@ impl Frontend {
             keyboard: KeyboardTexes::default(),
             info: InfoTexes::default(),
             labels: Baked::default(),
+            romm: Baked::default(),
             controls: Baked::default(),
             background: Baked::default(),
             power: PowerPanels::default(),
@@ -347,6 +351,7 @@ impl Frontend {
         sync_info(self.session.app_mut(), compositor, &mut self.info);
         sync_controls(self.session.app_mut(), compositor, &mut self.controls);
         sync_labels(self.session.app_mut(), compositor, &mut self.labels);
+        sync_romm(self.session.app_mut(), compositor, &mut self.romm);
         sync_background(
             self.session.app_mut(),
             compositor,
@@ -358,6 +363,7 @@ impl Frontend {
         sync_hud(self.session.app_mut(), compositor, &mut self.hud);
         sync_opening(self.session.app_mut(), compositor, &mut self.opening);
         sync_start_notice(self.session.app_mut(), compositor, &mut self.start_notice);
+        self.shelve(compositor);
         self.relabel(compositor);
         sync_core_picker(
             self.session.app_mut(),
@@ -380,6 +386,18 @@ impl Frontend {
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
         compositor.draw_list(&self.draws);
+    }
+
+    /// Puts each game RomM has sent on the shelf, in the face a boot would give it.
+    fn shelve(&mut self, compositor: &mut Compositor) {
+        for cart in self.session.app_mut().take_new_carts() {
+            let face = generated_face(&cart);
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            if wears_label(&cart) {
+                self.cutter.request(cart.clone());
+            }
+            self.session.app_mut().add_cart(cart, tex);
+        }
     }
 
     /// Uploads the faces the label workers have handed back onto the faces their carts are drawn

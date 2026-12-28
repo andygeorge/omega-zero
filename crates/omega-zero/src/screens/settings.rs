@@ -116,6 +116,7 @@ impl App {
             Action::GbaDown(Btn::Left) => return self.change_setting(row, false),
             Action::GbaDown(Btn::Right) => return self.change_setting(row, true),
             Action::GbaDown(Btn::A) => return self.open_settings_row(row),
+            Action::GbaDown(Btn::X) => return self.open_romm(row),
             Action::GbaDown(Btn::B | Btn::Start) | Action::QuickMenu => {
                 return self.go(Phase::Shelf, Dir::FromAside);
             }

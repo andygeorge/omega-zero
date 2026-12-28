@@ -388,6 +388,10 @@ impl Session {
             _ => return,
         };
         if self.emu.is_none() {
+            // its save may be about to be replaced with RomM's, or the console about to go off
+            if self.app.awaits_save() || self.app.shutting_down() {
+                return;
+            }
             let (_, serial) = self.app.link_mode(&stem);
             self.spawn_core(&stem, serial);
         }
@@ -416,7 +420,8 @@ impl Session {
         self.app
             .set_video_mode(crate::video_mode::video_mode_for(&self.root, stem));
         self.app.set_link_loaded(serial);
-        let resume = (!self.app.starting_clean())
+        let outdated = self.app.resume_outdated();
+        let resume = (!outdated && !self.app.starting_clean())
             .then(|| persist::read_resume(&self.root, platform, core, stem))
             .flatten();
         let player = self.app.link_player();

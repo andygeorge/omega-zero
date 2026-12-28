@@ -139,6 +139,7 @@ pub fn actions_on(phase: &Phase) -> Option<Actions> {
         | Phase::Bluetooth(_)
         | Phase::Info(_)
         | Phase::Labels(_)
+        | Phase::Romm(_)
         | Phase::Background(_)
         | Phase::SetClock { .. }
         | Phase::About => Some(Actions::Menu),
@@ -262,6 +263,7 @@ impl App {
             Phase::Labels(screen) if screen.typing.is_none() => {
                 labels_hints(&screen.view(&self.labels, self.online()).legend)
             }
+            Phase::Settings { .. } if self.romm_offered() => vec![crate::screens::romm::OPEN],
             _ => Vec::new(),
         }
     }
