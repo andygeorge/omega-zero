@@ -1673,6 +1673,154 @@ fn a_screen_that_closes_over_a_live_session_leaves_the_radio_alone() {
     );
 }
 
+fn downs(log: &RadioLog) -> usize {
+    log.jobs().iter().filter(|j| **j == RadioJob::Down).count()
+}
+
+fn eject(app: &mut App) {
+    app.apply(Action::Eject);
+    assert!(
+        matches!(app.phase(), Phase::Ejecting { .. }),
+        "the game did not come out: {:?}",
+        app.game_menu()
+    );
+}
+
+/// Taking the link's network down stops home Wi-Fi and starts it again, and RomM cannot be
+/// reached until the console has an address once more.
+#[test]
+fn ejecting_a_game_that_never_linked_leaves_home_wifi_alone() {
+    let (mut app, _d) = playing_on(Core::Gpsp);
+    let log = watched(&mut app);
+    eject(&mut app);
+    assert_eq!(
+        downs(&log),
+        0,
+        "home Wi-Fi was restarted for a link that never was: {:?}",
+        log.jobs()
+    );
+}
+
+#[test]
+fn a_link_screen_that_was_only_looked_at_leaves_home_wifi_alone_at_eject() {
+    let (mut app, _d) = playing_on(Core::Gpsp);
+    let log = watched(&mut app);
+    app.apply(Action::GameMenu);
+    app.apply(Action::GbaDown(Btn::B));
+    let before = log.jobs().len();
+    eject(&mut app);
+    assert_eq!(
+        downs(&log),
+        0,
+        "warming the radio took nothing that has to be given back: {:?}",
+        log.jobs()
+    );
+    assert!(
+        log.jobs()[before..].contains(&RadioJob::Cool),
+        "the eject did not cool the radio: {:?}",
+        log.jobs()
+    );
+}
+
+#[test]
+fn ejecting_over_a_live_session_takes_its_network_down() {
+    let (mut app, _d) = playing_on(Core::Gpsp);
+    let log = watched(&mut app);
+    app.begin_link(0);
+    eject(&mut app);
+    assert!(!app.link_active(), "the session outlived its game");
+    assert_eq!(downs(&log), 1, "{:?}", log.jobs());
+}
+
+#[test]
+fn ejecting_after_a_link_that_failed_still_takes_its_network_down() {
+    let (mut app, _d) = playing_on(Core::Gpsp);
+    let log = watched(&mut app);
+    app.apply(Action::GameMenu);
+    app.start_link(fake_starter(|_, _| Err(io_err(io::ErrorKind::TimedOut))), 0);
+    settle(&mut app);
+    assert!(matches!(app.game_menu(), Some(GameMenu::Failed { .. })));
+    app.apply(Action::GbaDown(Btn::B));
+    assert_eq!(downs(&log), 0, "the game goes on: {:?}", log.jobs());
+    eject(&mut app);
+    assert_eq!(
+        downs(&log),
+        1,
+        "a link took the radio and nothing gave it back: {:?}",
+        log.jobs()
+    );
+}
+
+#[test]
+fn ejecting_after_a_link_that_was_cancelled_still_takes_its_network_down() {
+    let (mut app, _d) = playing_on(Core::Gpsp);
+    let log = watched(&mut app);
+    app.apply(Action::GameMenu);
+    app.start_link(
+        fake_starter(|_, cancel: &Cancel| {
+            let deadline = Instant::now() + BAIL;
+            while !cancel.is_cancelled() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(io_err(io::ErrorKind::Interrupted))
+        }),
+        0,
+    );
+    app.update(1.0 / 60.0);
+    app.apply(Action::GbaDown(Btn::B));
+    settle(&mut app);
+    assert!(!app.game_menu_open(), "the cancel left a screen behind");
+    eject(&mut app);
+    assert_eq!(downs(&log), 1, "{:?}", log.jobs());
+}
+
+/// The lid shuts on a link that is still coming up, and what became of it is never read.
+#[test]
+fn ejecting_after_a_link_the_lid_cut_short_still_takes_its_network_down() {
+    let (mut app, _d) = playing_on(Core::Gpsp);
+    let log = watched(&mut app);
+    app.apply(Action::GameMenu);
+    app.start_link(fake_starter(|_, _| Err(io_err(io::ErrorKind::TimedOut))), 0);
+    app.apply(Action::LidClose);
+    app.apply(Action::LidOpen);
+    assert_eq!(downs(&log), 0, "the game goes on: {:?}", log.jobs());
+    eject(&mut app);
+    assert_eq!(downs(&log), 1, "{:?}", log.jobs());
+}
+
+#[test]
+fn a_network_that_came_down_with_its_session_is_not_taken_down_again_at_eject() {
+    let (mut app, _d) = playing_on(Core::Gpsp);
+    let log = watched(&mut app);
+    app.begin_link(0);
+    app.apply(Action::GameMenu);
+    app.apply(Action::GbaDown(Btn::A));
+    assert!(!app.link_active(), "A left the session running");
+    assert_eq!(downs(&log), 1, "{:?}", log.jobs());
+    for _ in 0..((UNPLUG_HOLD_MS / 16 + 4) as usize) {
+        app.update(1.0 / 60.0);
+    }
+    eject(&mut app);
+    assert_eq!(
+        downs(&log),
+        1,
+        "home Wi-Fi was restarted a second time for one link: {:?}",
+        log.jobs()
+    );
+}
+
+#[test]
+fn each_link_of_a_game_takes_its_own_network_down() {
+    let (mut app, _d) = playing_on(Core::Gpsp);
+    let log = watched(&mut app);
+    app.begin_link(0);
+    app.peer_ended();
+    assert_eq!(downs(&log), 1, "{:?}", log.jobs());
+    app.begin_link(1);
+    app.peer_ended();
+    assert_eq!(downs(&log), 2, "{:?}", log.jobs());
+}
+
 #[test]
 fn the_shortcut_still_opens_the_screen_when_nothing_is_linked() {
     let (mut app, _d) = playing_on(Core::Gpsp);

@@ -46,8 +46,26 @@ pub trait RadioJobs: Send {
 
 pub struct RadioQueue;
 
+/// The jobs of the one radio. A run of omega-zero that went down in a link left the radio with
+/// it, and home Wi-Fi stays off for as long as the link's mark is there. Nothing else gives the
+/// radio back before the next link ends, so it is asked for here, once, as the program starts.
 pub fn radio_jobs() -> Box<dyn RadioJobs> {
+    #[cfg(feature = "device")]
+    {
+        let run = std::env::var_os("AGS_RUN").unwrap_or_else(|| "/run".into());
+        if link_left_up(Path::new(&run)) {
+            eprintln!("omega-zero: link: an earlier run left its network up, taking it down");
+            let _ = queue().send(RadioJob::Down);
+        }
+    }
     Box::new(RadioQueue)
+}
+
+/// Whether `System/link.sh` still holds the radio: `link host` and `link join` leave this mark
+/// in `/run`, `link down` removes it, and `System/wifi.sh` brings no home Wi-Fi up beside it.
+#[cfg(any(feature = "device", test))]
+fn link_left_up(run: &Path) -> bool {
+    run.join("omega-link.session").exists()
 }
 
 #[cfg(feature = "device")]
@@ -188,6 +206,27 @@ mod tests {
             argv(&link_command(d.path(), "host")),
             ["/bin/sh", script.to_str().unwrap(), "link", "host"]
         );
+    }
+
+    #[test]
+    fn a_link_an_earlier_run_left_up_is_known_by_its_mark() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!link_left_up(d.path()), "a link was seen where none is");
+        std::fs::write(d.path().join("omega-link.session"), "1234\n").unwrap();
+        assert!(link_left_up(d.path()), "the mark of a link was not seen");
+    }
+
+    /// The name is `LINK_MARK` in `card/System/link.sh` and in `wifi.sh`; the three go together.
+    #[test]
+    fn the_mark_is_the_one_the_cards_scripts_keep() {
+        let card = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../card/System");
+        for script in ["link.sh", "wifi.sh"] {
+            let text = std::fs::read_to_string(card.join(script)).unwrap();
+            assert!(
+                text.contains("LINK_MARK=\"$RUN/omega-link.session\""),
+                "{script} keeps its mark under another name"
+            );
+        }
     }
 
     #[cfg(not(feature = "device"))]
