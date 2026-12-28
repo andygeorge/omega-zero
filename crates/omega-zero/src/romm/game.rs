@@ -71,6 +71,8 @@ impl Game {
             Core::Mgba => Some(json!({ "emulator": "mgba_standalone" })),
             Core::Snes9x | Core::Supafaust => Some(json!({})),
             Core::Gpsp | Core::PcsxRearmed => None,
+            // their systems are not among those firmware.toml and SLUGS sync
+            Core::PceFast | Core::Fceumm | Core::GenesisPlusGx => None,
         }
     }
 }

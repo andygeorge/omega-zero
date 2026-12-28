@@ -57,7 +57,8 @@ pub enum SettingsRow {
     FastForward,
     FastForwardSound,
     ColourCorrection,
-    /// How the game's picture is drawn: through the LCD mask, or sharp.
+    /// How the game's picture is drawn: LCD, with the mask and screen looks, or SHARP, with
+    /// neither.
     ScreenFilter,
     Rumble,
     Labels,

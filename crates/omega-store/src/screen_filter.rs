@@ -3,10 +3,11 @@
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum ScreenFilter {
     /// The picture as it always was: a Game Boy or a GBA game through the LCD mask wherever
-    /// the canvas holds it, everything else sharp.
+    /// the canvas holds it, everything else sharp; a screen look from SELECT+X, when one is on,
+    /// is drawn instead.
     #[default]
     Lcd,
-    /// Sharp everywhere: each game pixel kept square, with no mask over it.
+    /// Sharp everywhere: each game pixel kept square, with no mask over it and no screen look.
     Sharp,
 }
 

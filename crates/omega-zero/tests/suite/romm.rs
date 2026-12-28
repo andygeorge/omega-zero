@@ -309,6 +309,14 @@ fn each_system_is_named_to_grout_by_what_keeps_its_save_as_sav() {
     assert_eq!(r.game(Platform::Gba, "B.gba").runtime(root), None);
     let ps1 = Game::new(Platform::Ps1, &PathBuf::from("A.cue")).unwrap();
     assert_eq!(ps1.runtime(root), None);
+    for (platform, file) in [
+        (Platform::Pce, "A.pce"),
+        (Platform::Nes, "A.nes"),
+        (Platform::Md, "A.md"),
+    ] {
+        let game = Game::new(platform, &PathBuf::from(file)).unwrap();
+        assert_eq!(game.runtime(root), None, "{platform:?}");
+    }
 }
 
 #[test]
