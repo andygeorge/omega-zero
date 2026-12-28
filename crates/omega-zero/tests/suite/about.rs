@@ -117,6 +117,16 @@ fn about_is_flows_pixel_for_pixel() {
 }
 
 #[test]
+fn a_release_candidate_is_named_in_capitals_as_the_other_rows_are() {
+    let build = Build {
+        version: "1.3.0-rc.3",
+        ..flow_build()
+    };
+    let view = AboutView::new(&build, None, None);
+    assert_eq!(view.rows[0], ("VERSION", "1.3.0-RC.3".to_string()));
+}
+
+#[test]
 fn the_rows_say_the_version_the_build_the_author_the_handheld_and_its_battery() {
     let rows = |view: AboutView| -> Vec<(&str, String)> { view.rows };
     assert_eq!(

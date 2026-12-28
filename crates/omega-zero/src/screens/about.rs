@@ -65,7 +65,7 @@ impl AboutView {
     pub fn new(build: &Build, handheld: Option<&str>, battery: Option<Battery>) -> AboutView {
         AboutView {
             rows: vec![
-                ("VERSION", build.version.to_string()),
+                ("VERSION", build.version.to_uppercase()),
                 ("BUILD", build.shown()),
                 ("AUTHOR", AUTHOR.to_string()),
                 ("HANDHELD", handheld.unwrap_or(UNKNOWN).to_uppercase()),
