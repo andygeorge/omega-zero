@@ -327,6 +327,8 @@ pub struct App {
     pub(crate) link_panel: Option<Lone>,
     pub(crate) link_bar: Option<LinkBar>,
     starting: Option<LinkStarting>,
+    /// A link took the radio from home Wi-Fi, and nothing has asked for it back since.
+    link_took_radio: bool,
     pub(crate) link_transport: Option<(u16, Box<dyn LinkChannel>)>,
     pub(crate) restarting: bool,
     pub(crate) act_at: Millis,
@@ -508,6 +510,7 @@ impl App {
             link_panel: None,
             link_bar: None,
             starting: None,
+            link_took_radio: false,
             link_transport: None,
             restarting: false,
             act_at: 0,
@@ -1008,6 +1011,7 @@ impl App {
     }
 
     pub fn begin_link(&mut self, client_id: u16) {
+        self.link_took_radio = true;
         self.link = Some(LinkSession {
             client_id,
             lost_at: None,
@@ -1035,7 +1039,14 @@ impl App {
         self.link = None;
         self.link_player = None;
         self.sync_link_badge();
-        self.radio.ask(RadioJob::Down);
+        // Taking the link's network down stops home Wi-Fi and starts it again, and for up to a
+        // minute RomM cannot be reached. A game that never linked, as most never do, has nothing
+        // to give back. A link that failed or was cancelled took its own network down, but is
+        // not trusted to have: once more costs a wait, and a radio left to the link costs home
+        // Wi-Fi until the console restarts.
+        if std::mem::take(&mut self.link_took_radio) {
+            self.radio.ask(RadioJob::Down);
+        }
         self.radio.ask(RadioJob::Cool);
     }
 
@@ -2999,6 +3010,7 @@ impl App {
     }
 
     fn start_link_from(&mut self, starter: LinkStarter, client_id: u16, since: Millis) {
+        self.link_took_radio = true;
         if let Some(mut old) = self.starting.replace(LinkStarting { starter, client_id }) {
             old.starter.cancel();
         }
