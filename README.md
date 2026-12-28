@@ -89,7 +89,7 @@ Two cards and updating are in the site's [install guide](https://oauramos.github
 Two optional files in `Config/` on the card, which outlives an update of omega-zero or of BaseOS:
 
 - `Config/boot.sh` is run with `sh`, as root and in the background, once a boot: to start a VPN, say. What it prints goes to `/run/omega-boot/log`.
-- `Config/authorized_keys` holds SSH public keys, one a line, added at each start to those root may log in with. A key taken out of it stays in `/root/.ssh/authorized_keys` until you take it out there too.
+- `Config/authorized_keys` holds SSH public keys, one a line, added at each start to those root may log in with. A key taken out of it stays in `/root/.ssh/authorized_keys` until you take it out there too. Newer versions of BaseOS keep `/root` read-only; with this file on the card, root's home is then the folder `/data/root`, mounted over `/root` at each start.
 
 <img src="site/media/readme/credits.png" width="760" alt="">
 

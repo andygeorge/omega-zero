@@ -8,11 +8,32 @@ set -u
 CONFIG="${OMEGA_ROOT:-/mnt/sdcard}/Config"
 RUN="${AGS_RUN:-/run}"
 SSH_DIR="${AGS_SSH_DIR:-/root/.ssh}"
+DATA="${AGS_DATA:-/data}"
+MOUNTS="${AGS_MOUNTS:-/proc/mounts}"
+
+# Newer versions of BaseOS mount / read-only, and /root has no .ssh there. root's home then
+# becomes a folder on /data, which can be written, mounted over /root until the next boot.
+# Nothing on the system partition changes. With / writable, or the folder mounted already, this
+# does nothing.
+writable_home() {
+	home="${SSH_DIR%/*}"
+	kept="$DATA/root"
+	grep -q '^[^ ]* / [^ ]* ro[, ]' "$MOUNTS" || return 0
+	! grep -qF " $home " "$MOUNTS" || return 0
+	if [ ! -d "$kept" ]; then
+		# what the image keeps in /root goes along; made beside it and renamed, so a power cut
+		# leaves no half of it
+		rm -rf "$kept.new"
+		cp -a "$home" "$kept.new" && mv "$kept.new" "$kept" || return 1
+	fi
+	mount --bind "$kept" "$home"
+}
 
 # Adds the keys root does not have yet. It never takes one away, so an empty file or a lost
 # card locks nobody out.
 add_keys() {
 	keys="$SSH_DIR/authorized_keys"
+	writable_home || return 1
 	mkdir -p "$SSH_DIR" && touch "$keys" || return 1
 	# dropbear ignores keys that others may write
 	chmod 700 "$SSH_DIR" && chmod 600 "$keys" || return 1

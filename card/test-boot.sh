@@ -6,7 +6,9 @@ SCRIPT="$HERE/System/boot.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 CONFIG="$TMP/card/Config"
-KEYS="$TMP/ssh/authorized_keys"
+SSH="$TMP/root/.ssh"
+KEYS="$SSH/authorized_keys"
+MOUNTS="$TMP/mounts"
 
 # macOS has no setsid
 if ! command -v setsid > /dev/null 2>&1; then
@@ -16,18 +18,34 @@ if ! command -v setsid > /dev/null 2>&1; then
 	PATH="$TMP/bin:$PATH"
 fi
 
+# a mount that binds with a link in the folder's place, and notes itself as the kernel does. With
+# $TMP/no-mount there it fails
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/mount" <<-SH
+	#!/bin/sh
+	echo "\$*" >> "$TMP/mount.log"
+	[ ! -e "$TMP/no-mount" ] || exit 1
+	[ "\$1" = --bind ] || exit 1
+	mv "\$3" "\$3.image" && ln -s "\$2" "\$3"
+	echo "/dev/mmcblk0p6 \$3 ext4 rw,noatime,data=ordered 0 0" >> "$MOUNTS"
+SH
+chmod +x "$TMP/bin/mount"
+PATH="$TMP/bin:$PATH"
+
 fail() {
 	echo "$*" >&2
 	exit 1
 }
 
 setup() {
-	rm -rf "$TMP/card" "$TMP/run" "$TMP/ssh"
-	mkdir -p "$CONFIG" "$TMP/run"
+	rm -rf "$TMP/card" "$TMP/run" "$TMP/root" "$TMP/data" "$TMP/mount.log"
+	mkdir -p "$CONFIG" "$TMP/run" "$TMP/root" "$TMP/data"
+	echo '/dev/root / ext4 rw,relatime,data=ordered 0 0' > "$MOUNTS"
 }
 
 boot() {
-	OMEGA_ROOT="$TMP/card" AGS_RUN="$TMP/run" AGS_SSH_DIR="$TMP/ssh" sh "$SCRIPT" 2>&1
+	OMEGA_ROOT="$TMP/card" AGS_RUN="$TMP/run" AGS_SSH_DIR="$SSH" \
+		AGS_DATA="$TMP/data" AGS_MOUNTS="$MOUNTS" sh "$SCRIPT" 2>&1
 }
 
 # waits up to five seconds for a file to have something in it
@@ -42,7 +60,7 @@ wait_for() {
 
 setup
 [ -z "$(boot)" ] || fail "a card with neither file said something"
-[ ! -e "$TMP/ssh" ] || fail "a card with no keys made an .ssh folder"
+[ ! -e "$SSH" ] || fail "a card with no keys made an .ssh folder"
 [ ! -e "$TMP/run/omega-boot" ] || fail "a card with no boot.sh was noted as having run one"
 
 setup
@@ -51,14 +69,14 @@ printf '# laptop\r\nssh-ed25519 AAAA one\r\n\r\nssh-ed25519 BBBB two' > "$CONFIG
 [ "$(cat "$KEYS")" = "$(printf 'ssh-ed25519 AAAA one\nssh-ed25519 BBBB two')" ] \
 	|| fail "wrong keys: [$(cat "$KEYS")]"
 # shellcheck disable=SC2012 # stat differs between Linux and macOS
-[ "$(ls -ld "$TMP/ssh" | cut -c1-10)" = "drwx------" ] || fail ".ssh is open to others"
+[ "$(ls -ld "$SSH" | cut -c1-10)" = "drwx------" ] || fail ".ssh is open to others"
 # shellcheck disable=SC2012
 [ "$(ls -l "$KEYS" | cut -c1-10)" = "-rw-------" ] || fail "authorized_keys is open to others"
 [ -z "$(boot)" ] || fail "a second start said something"
 [ "$(grep -c . "$KEYS")" = 2 ] || fail "a second start added the keys again"
 
 setup
-mkdir -p "$TMP/ssh"
+mkdir -p "$SSH"
 printf 'ssh-rsa CCCC already here' > "$KEYS"
 echo 'ssh-ed25519 AAAA one' > "$CONFIG/authorized_keys"
 boot > /dev/null
@@ -70,10 +88,50 @@ boot > /dev/null
 
 setup
 echo 'ssh-ed25519 AAAA one' > "$CONFIG/authorized_keys"
-echo "in the way" > "$TMP/ssh"
+echo "in the way" > "$SSH"
 echo "echo ran > '$TMP/ran'" > "$CONFIG/boot.sh"
 boot | grep -q "could not add the ssh keys" || fail "did not say the keys could not be added"
 wait_for "$TMP/ran" "a failure with the keys kept boot.sh from running"
+
+# BaseOS with a read-only /: root's home moves to /data, with what the image keeps in it
+read_only() {
+	rm -rf "$TMP/root" "$TMP/root.image"
+	mkdir -p "$TMP/root"
+	ln -s /data/cache "$TMP/root/.cache"
+	printf '%s\n' 'rootfs / rootfs rw 0 0' '/dev/root / ext4 ro,relatime,data=ordered 0 0' \
+		"/dev/mmcblk0p6 $TMP/data ext4 rw,noatime,data=ordered 0 0" > "$MOUNTS"
+}
+setup
+read_only
+[ -z "$(boot)" ] || fail "a read-only / with no keys said something"
+[ ! -e "$TMP/mount.log" ] || fail "a card with no keys had a home mounted"
+echo 'ssh-ed25519 AAAA one' > "$CONFIG/authorized_keys"
+[ "$(boot)" = "added 1 ssh key(s)" ] || fail "did not add a key with / read-only"
+[ "$(cat "$TMP/mount.log")" = "--bind $TMP/data/root $TMP/root" ] \
+	|| fail "wrong mount: [$(cat "$TMP/mount.log")]"
+[ "$(cat "$TMP/data/root/.ssh/authorized_keys")" = "ssh-ed25519 AAAA one" ] \
+	|| fail "the key is not on /data"
+[ ! -e "$TMP/root.image/.ssh" ] || fail "wrote to the read-only home"
+[ "$(readlink "$TMP/data/root/.cache")" = /data/cache ] || fail "lost what the image keeps in /root"
+[ -z "$(boot)" ] || fail "a second start with / read-only said something"
+[ "$(grep -c . "$TMP/mount.log")" = 1 ] || fail "a second start mounted the home again"
+
+# the next boot mounts the same folder, and what root put in it is still there
+read_only
+echo kept > "$TMP/data/root/.profile"
+[ -z "$(boot)" ] || fail "the next boot added the key again"
+[ "$(cat "$TMP/root/.profile")" = kept ] || fail "the next boot did not keep root's home"
+[ "$(grep -c . "$TMP/mount.log")" = 2 ] || fail "the next boot did not mount the home"
+
+setup
+read_only
+echo 'ssh-ed25519 AAAA one' > "$CONFIG/authorized_keys"
+echo "echo ran > '$TMP/ran'" > "$CONFIG/boot.sh"
+rm -f "$TMP/ran"
+: > "$TMP/no-mount"
+boot | grep -q "could not add the ssh keys" || fail "did not say the home could not be mounted"
+rm -f "$TMP/no-mount"
+wait_for "$TMP/ran" "a failed mount kept boot.sh from running"
 
 # a daemon that never ends must not hold up the start, and a crash must not start a second one
 setup
