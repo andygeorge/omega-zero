@@ -16,6 +16,14 @@
 //! console paired after it was made, is as safe on the card as it was. B gives the asking up;
 //! once the ROM has gone the worker is told, and drops what it kept about the game.
 //!
+//! Two of those reasons may be put aside, or a save that RomM will not take, or a sync that will
+//! not start, would keep a game on the card for good: under a save yet to be sent, and under a
+//! sync that is not running, the DELETE row reads DELETE ANYWAY and the cursor goes back to KEEP,
+//! so the game goes with a move of the cursor and A once more, and only if the worker then gives
+//! the reason the panel shows. The save stays on the card as it is, and is no longer sent. A
+//! conflict is not put aside: Grout keeps it on its books, where it would outlive its game, and
+//! Settings can settle it. Nor is a call under way, which ends by itself.
+//!
 //! A console with no pairing keeps its last two games: one game alone goes straight in at every
 //! boot and does not come out, so the shelf and Settings would be out of reach. A paired one may
 //! be left with one game, or none, for RomM to send it more; should its pairing then go, that one
@@ -56,6 +64,9 @@ pub const SETTLE_MS: Millis = 700;
 
 /// What becomes of the rest of the game, said until a try to delete it has failed.
 pub const STAYS: &str = "Its save and save states stay.";
+
+/// What the DELETE row reads once the panel gives a reason that may be put aside.
+pub const ANYWAY: &str = "DELETE ANYWAY";
 
 /// The panel's rows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -111,6 +122,12 @@ impl Kept {
             Kept::Failed => "It could not be deleted.",
         }
     }
+
+    /// Whether DELETE ANYWAY is offered over it: only where nothing else on the console would
+    /// ever let the game go, and the save is as safe on the card as it was.
+    pub fn anyway(self) -> bool {
+        matches!(self, Kept::Needed(Needed::Unsent | Needed::Unknown))
+    }
 }
 
 /// The DELETE screen: the game it is about, where its cursor is, and how the last try went.
@@ -126,6 +143,8 @@ pub struct DeleteScreen {
     /// The ticket of an asking the worker has yet to answer, and when it was asked.
     asked: Option<(u64, Millis)>,
     pub kept: Option<Kept>,
+    /// When a reason that may be put aside sent the cursor back to KEEP.
+    put_back: Option<Millis>,
 }
 
 impl DeleteScreen {
@@ -139,7 +158,17 @@ impl DeleteScreen {
             row: DeleteRow::Keep,
             asked: None,
             kept: None,
+            put_back: None,
         }
+    }
+
+    /// What the rows read: the second is DELETE ANYWAY under a reason that may be put aside.
+    pub fn rows(&self) -> [&'static str; DeleteRow::ALL.len()] {
+        let delete = match self.kept.is_some_and(Kept::anyway) {
+            true => ANYWAY,
+            false => DeleteRow::Delete.text(),
+        };
+        [DeleteRow::Keep.text(), delete]
     }
 
     /// The worker has been asked whether the ROM is needed, and has yet to say.
@@ -163,7 +192,7 @@ impl DeleteView {
     pub fn of(screen: &DeleteScreen) -> Self {
         DeleteView {
             title: TITLE,
-            rows: DeleteRow::ALL.map(DeleteRow::text),
+            rows: screen.rows(),
             lit: screen.row.index(),
             notes: [
                 screen.name.clone(),
@@ -218,12 +247,18 @@ impl App {
     /// What a press does on DELETE: Up and Down move the cursor between its two rows; A on KEEP
     /// and B go back to the shelf, and A on DELETE deletes the game, once the worker has said
     /// its ROM is not needed. While it has yet to say, only B is taken: the game stays, whatever
-    /// the worker says after.
+    /// the worker says after. Just after the cursor was put back on KEEP no A is taken: a second
+    /// press of the one that asked would shut the panel before its reason was read.
     pub(crate) fn delete_input(&mut self, action: Action) {
+        let now = self.now();
         let Phase::Delete(screen) = &mut self.phase else {
             return;
         };
         if screen.asking() && action != Action::GbaDown(Btn::B) {
+            return;
+        }
+        let since = |at| now.saturating_sub(at) < SETTLE_MS;
+        if screen.put_back.is_some_and(since) && action == Action::GbaDown(Btn::A) {
             return;
         }
         match (action, screen.row) {
@@ -265,7 +300,10 @@ impl App {
         }
     }
 
-    /// Takes the worker's answer once it has come: the game goes, or the panel says why not.
+    /// Takes the worker's answer once it has come: the game goes, or the panel says why not. A
+    /// reason that may be put aside lets the game go when it is the one the panel showed as A
+    /// was pressed, which was then on DELETE ANYWAY; the first time, or after another reason,
+    /// it is shown and the cursor goes back to KEEP.
     pub(crate) fn delete_tick(&mut self) {
         let now = self.now();
         let Phase::Delete(screen) = &mut self.phase else {
@@ -284,6 +322,13 @@ impl App {
             None => Kept::NoAnswer,
         };
         screen.asked = None;
+        if kept.anyway() && screen.kept == Some(kept) {
+            eprintln!("omega-zero: delete anyway: {}", kept.text());
+            return self.delete_game();
+        }
+        if kept.anyway() {
+            (screen.row, screen.put_back) = (DeleteRow::Keep, Some(now));
+        }
         screen.kept = Some(kept);
     }
 
