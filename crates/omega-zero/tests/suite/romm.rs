@@ -265,14 +265,37 @@ impl Rig {
         self.ask(remove(game, paired));
         removable(&self.news(), game)
     }
+
+    /// As `needed`, from a player who was given `aside` and chose DELETE ANYWAY over it.
+    fn needed_over(&mut self, game: &Game, aside: Needed) -> Option<Needed> {
+        self.ask(remove_over(game, true, Some(aside)));
+        removable(&self.news(), game)
+    }
+
+    /// How far each `Progress` since the last look said the sync of every game was.
+    fn progress(&self) -> Vec<(usize, usize)> {
+        self.news()
+            .into_iter()
+            .filter_map(|e| match e {
+                RommEvent::Progress { done, total } => Some((done, total)),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// The asking whether `game` may be taken off the card, with the ticket 9.
 fn remove(game: &Game, paired: bool) -> RommJob {
+    remove_over(game, paired, None)
+}
+
+/// As `remove`, from a player who chose DELETE ANYWAY over `aside`, if over any.
+fn remove_over(game: &Game, paired: bool, aside: Option<Needed>) -> RommJob {
     RommJob::Remove {
         game: game.clone(),
         ticket: 9,
         paired,
+        aside,
     }
 }
 
@@ -1613,6 +1636,184 @@ fn a_console_the_app_has_as_paired_keeps_its_games_where_grout_cannot_be_had() {
     }
     let left = std::fs::read_to_string(root.path().join(PENDING)).unwrap();
     assert_eq!(left, "GBA/A.gba\n");
+}
+
+#[test]
+fn a_save_yet_to_be_sent_is_put_aside_only_for_a_player_given_that_reason() {
+    let mut r = rig();
+    r.ask(RommJob::Start(conf()));
+    let game = r.game(Platform::Gba, "A.gba");
+    r.ask(RommJob::Push(game.clone()));
+    assert_eq!(r.needed(&game), Some(Needed::Unsent));
+    for other in [Needed::Unknown, Needed::Conflict, Needed::Busy] {
+        assert_eq!(
+            r.needed_over(&game, other),
+            Some(Needed::Unsent),
+            "{other:?}"
+        );
+    }
+    assert_eq!(r.needed_over(&game, Needed::Unsent), None);
+    assert_eq!(r.pending(), "GBA/A.gba\n", "its ROM is still on the card");
+    // what was put aside once is not put aside for the next asking
+    assert_eq!(r.needed(&game), Some(Needed::Unsent));
+}
+
+#[test]
+fn a_conflict_and_a_call_under_way_are_never_put_aside() {
+    let (mut r, game) = at_odds();
+    assert_eq!(
+        r.needed_over(&game, Needed::Conflict),
+        Some(Needed::Conflict)
+    );
+    assert!(conflicted(&r.news(), &game), "the conflict was dropped");
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Push(game.clone()));
+    for aside in [Needed::Busy, Needed::Unsent] {
+        assert_eq!(r.needed_over(&game, aside), Some(Needed::Busy), "{aside:?}");
+    }
+    let (id, _) = r.fake.last("sync.run");
+    r.finish(id, pushed());
+    assert_eq!(r.pending(), "", "the save being sent did not get there");
+}
+
+#[test]
+fn no_call_starts_about_a_game_let_go_while_its_rom_goes() {
+    let mut r = rig();
+    r.ask(RommJob::Start(conf()));
+    let game = r.game(Platform::Gba, "A.gba");
+    let other = r.game(Platform::Gba, "B.gba");
+    for waiting in [&game, &other] {
+        r.ask(RommJob::Push(waiting.clone()));
+    }
+    assert_eq!(r.needed_over(&game, Needed::Unsent), None);
+    // the network is back the moment after: Grout would read a save whose ROM is being deleted
+    r.fake.reply("sync.run", pushed());
+    r.ask(RommJob::Online(true));
+    assert_eq!(
+        r.fake.count("sync.run"),
+        1,
+        "the other game's save waits too"
+    );
+    let (_, args) = r.fake.last("sync.run");
+    let rom = |g: &Game| g.rom(r.root.path()).to_str().unwrap().to_string();
+    assert!(args["games"][rom(&other)].is_object(), "{args}");
+    assert!(args["games"][rom(&game)].is_null(), "{args}");
+    assert_eq!(r.pending(), "GBA/A.gba\n");
+    r.ask(RommJob::Removed(game));
+    assert_eq!(r.pending(), "");
+    r.later(120);
+    assert_eq!(r.fake.count("sync.run"), 1, "a save with no ROM was sent");
+}
+
+#[test]
+fn a_game_let_go_that_stays_after_all_has_its_save_sent_in_the_end() {
+    let mut r = rig();
+    r.ask(RommJob::Start(conf()));
+    let game = r.game(Platform::Gba, "A.gba");
+    r.ask(RommJob::Push(game.clone()));
+    assert_eq!(r.needed_over(&game, Needed::Unsent), None);
+    r.fake.reply("sync.run", pushed());
+    r.ask(RommJob::Online(true));
+    r.later(50);
+    assert_eq!(r.fake.count("sync.run"), 0, "its ROM may be going still");
+    assert_eq!(r.needed(&game), Some(Needed::Unsent));
+    // the delete was given up, or the file would not go: the worker is never told
+    r.later(61);
+    assert_eq!(r.fake.count("sync.run"), 1, "its save was never sent");
+    assert_eq!(r.pending(), "");
+}
+
+#[test]
+fn a_game_let_go_gives_up_its_turn_in_a_sync_of_every_game() {
+    let mut r = rig().up();
+    let first = r.game(Platform::Gba, "A.gba");
+    let second = r.game(Platform::Gba, "B.gba");
+    r.fake.reply("sync.run", fail("server_unreachable"));
+    r.ask(RommJob::SyncAll { migrate: false });
+    assert_eq!(r.fake.count("sync.run"), 1, "it did not stop to wait");
+    // the first is back at the head of the queue, and is the one to go
+    assert_eq!(r.needed_over(&first, Needed::Unsent), None);
+    r.fake.reply("sync.run", same());
+    r.news();
+    r.later(31);
+    assert_eq!(
+        r.fake.count("sync.run"),
+        2,
+        "the game after it lost its turn"
+    );
+    let (_, args) = r.fake.last("sync.run");
+    assert!(args["games"][second.rom(r.root.path()).to_str().unwrap()].is_object());
+    assert_eq!(r.progress(), [(1, 2)], "the sync of every game is over");
+    r.ask(RommJob::Removed(first));
+    assert_eq!(r.progress(), [(2, 2)], "the sync of every game did not end");
+    r.later(120);
+    assert_eq!(r.fake.count("sync.run"), 2, "a game with no ROM was synced");
+}
+
+#[test]
+fn the_only_game_left_in_a_sync_of_every_game_ends_it_as_it_goes() {
+    let mut r = rig().up();
+    let first = r.game(Platform::Gba, "A.gba");
+    let second = r.game(Platform::Gba, "B.gba");
+    let third = r.game(Platform::Gba, "C.gba");
+    r.fake.reply("sync.run", fail("server_unreachable"));
+    r.ask(RommJob::SyncAll { migrate: false });
+    r.news();
+    // with games still to come it only says how far the sync is
+    assert_eq!(r.needed_over(&second, Needed::Unsent), None);
+    r.ask(RommJob::Removed(second));
+    assert_eq!(r.progress(), [(1, 3)]);
+    assert_eq!(r.needed_over(&first, Needed::Unsent), None);
+    r.ask(RommJob::Removed(first));
+    assert_eq!(r.progress(), [(2, 3)]);
+    assert_eq!(r.needed_over(&third, Needed::Unsent), None);
+    r.ask(RommJob::Removed(third));
+    assert_eq!(r.progress(), [(3, 3)], "the sync of every game did not end");
+    r.later(120);
+    assert_eq!(r.fake.count("sync.run"), 1, "a game with no ROM was synced");
+}
+
+#[test]
+fn a_game_let_go_while_another_is_synced_leaves_that_one_to_end_the_sync_of_every_game() {
+    let mut r = rig().up();
+    let first = r.game(Platform::Gba, "A.gba");
+    let second = r.game(Platform::Gba, "B.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::SyncAll { migrate: false });
+    let (id, args) = r.fake.last("sync.run");
+    assert!(args["games"][first.rom(r.root.path()).to_str().unwrap()].is_object());
+    r.news();
+    assert_eq!(r.needed_over(&second, Needed::Unsent), None);
+    r.ask(RommJob::Removed(second));
+    assert_eq!(r.progress(), [], "said over with a game being synced still");
+    r.fake.quick("sync.run");
+    r.finish(id, same());
+    assert_eq!(r.progress(), [(2, 2)]);
+    assert_eq!(r.fake.count("sync.run"), 1, "a game with no ROM was synced");
+}
+
+#[test]
+fn a_sync_that_is_not_running_is_put_aside_and_the_game_comes_off_the_list_once_gone() {
+    let root = card();
+    std::fs::write(root.path().join(PENDING), "GBA/A.gba\nGBA/B.gba\n").unwrap();
+    let (mut runner, events, _kept) = idle(&root);
+    runner.work(Work::Job(RommJob::Start(conf())));
+    let game = Game::new(Platform::Gba, &PathBuf::from("A.gba")).unwrap();
+    for (aside, needed) in [
+        (None, Some(Needed::Unknown)),
+        (Some(Needed::Unsent), Some(Needed::Unknown)),
+        (Some(Needed::Unknown), None),
+    ] {
+        runner.work(Work::Job(remove_over(&game, true, aside)));
+        let news: Vec<RommEvent> = events.try_iter().collect();
+        assert_eq!(removable(&news, &game), needed, "{aside:?}");
+    }
+    let list = || std::fs::read_to_string(root.path().join(PENDING)).unwrap();
+    assert_eq!(list(), "GBA/A.gba\nGBA/B.gba\n", "its ROM is still there");
+    runner.work(Work::Job(RommJob::Removed(game)));
+    assert_eq!(list(), "GBA/B.gba\n");
 }
 
 #[test]

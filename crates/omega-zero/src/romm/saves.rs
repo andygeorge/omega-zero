@@ -239,7 +239,8 @@ impl Saves {
     /// Asks the worker whether `game`'s ROM may leave the card, and gives the ticket
     /// `take_removable` answers to; None where there is no worker, and so nothing that needs it.
     /// A worker is asked paired or not: a pairing lost a moment ago can leave a call under way.
-    pub(crate) fn ask_remove(&mut self, game: Game) -> Option<u64> {
+    /// `aside` is the reason the player was given and chose to delete the game over, if any.
+    pub(crate) fn ask_remove(&mut self, game: Game, aside: Option<Needed>) -> Option<u64> {
         if !self.live {
             return None;
         }
@@ -249,6 +250,7 @@ impl Saves {
             game,
             ticket: self.removes,
             paired: self.paired(),
+            aside,
         });
         Some(self.removes)
     }

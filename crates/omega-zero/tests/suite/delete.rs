@@ -4,9 +4,9 @@
 //! sync with RomM the worker is asked first, and a save it still has to send, a conflict, a call
 //! under way, a sync that is not running or one that does not answer keeps the game. Under a
 //! save yet to be sent, and under a sync that is not running, the DELETE row reads DELETE ANYWAY
-//! with the cursor back on KEEP, and the game goes with a move of the cursor and A once more. A
-//! console with no pairing keeps the last two games whose ROMs are on the card, and a PlayStation
-//! game is refused.
+//! with the cursor back on KEEP; a move of the cursor and A once more ask the worker again, with
+//! the reason put aside, and the game goes once it lets it. A console with no pairing keeps the
+//! last two games whose ROMs are on the card, and a PlayStation game is refused.
 //!
 //! Set KIT_OUT to a folder to have each panel written there as a PNG.
 
@@ -612,6 +612,17 @@ fn remove(stem: &str, ticket: u64) -> RommJob {
         game: game(stem),
         ticket,
         paired: true,
+        aside: None,
+    }
+}
+
+/// As `remove`, with DELETE ANYWAY chosen over `aside`.
+fn remove_over(stem: &str, ticket: u64, aside: Needed) -> RommJob {
+    RommJob::Remove {
+        game: game(stem),
+        ticket,
+        paired: true,
+        aside: Some(aside),
     }
 }
 
@@ -703,6 +714,7 @@ fn a_console_whose_pairing_is_lost_still_asks_the_worker_it_has() {
         game: game("Emerald"),
         ticket: 1,
         paired: false,
+        aside: None,
     };
     assert_eq!(asks(&r), [asked]);
     assert!(rom(r.d.path(), "Emerald").exists());
@@ -745,7 +757,7 @@ fn a_rom_the_save_sync_needs_stays_and_delete_says_why() {
             delete,
         ),
         (Needed::Busy, "RomM is at work on it. Try again.", delete),
-        (Needed::Unknown, "The save sync is not running.", keep),
+        (Needed::Unknown, "RomM may not have its save.", keep),
     ] {
         let mut r = asked();
         answer(&mut r, "Emerald", 1, Some(needed));
@@ -767,7 +779,8 @@ fn a_rom_the_save_sync_needs_stays_and_delete_says_why() {
 }
 
 /// DELETE ANYWAY chosen once the panel has given `needed` as its reason, with Down and A after
-/// the time in which no A is taken: the worker has been asked again, with ticket 2.
+/// the time in which no A is taken: the worker has been asked again and told what was put aside,
+/// with ticket 2.
 fn anyway(needed: Needed) -> Rig {
     let mut r = asked();
     answer(&mut r, "Emerald", 1, Some(needed));
@@ -779,21 +792,21 @@ fn anyway(needed: Needed) -> Rig {
     r.run(800);
     rig_press(&mut r, Btn::Down);
     rig_press(&mut r, Btn::A);
-    assert_eq!(asks(&r), [remove("Emerald", 2)]);
+    assert_eq!(asks(&r), [remove_over("Emerald", 2, needed)]);
     assert!(screen(&r.a).asking());
     assert!(rom(r.d.path(), "Emerald").exists());
     r
 }
 
 #[test]
-fn delete_anyway_takes_a_game_whose_save_is_yet_to_be_sent_or_whose_sync_is_not_running() {
+fn delete_anyway_tells_the_save_sync_what_was_put_aside_and_the_game_goes_once_it_is_let() {
     for needed in [Needed::Unsent, Needed::Unknown] {
         let mut r = anyway(needed);
         for kept in ["Saves/GBA/Emerald.sav", "States/GBA/mgba/Emerald/1.state"] {
             write(r.d.path(), kept);
         }
         let mut before = files(r.d.path());
-        answer(&mut r, "Emerald", 2, Some(needed));
+        answer(&mut r, "Emerald", 2, None);
         assert!(matches!(r.a.phase(), Phase::Shelf), "{:?}", r.a.phase());
         assert!(
             before.remove(Path::new("Games/GBA/Emerald.gba")).is_some(),
@@ -806,6 +819,26 @@ fn delete_anyway_takes_a_game_whose_save_is_yet_to_be_sent_or_whose_sync_is_not_
             [RommJob::Removed(game("Emerald"))],
             "{needed:?}: the worker is told the ROM has gone, once"
         );
+    }
+}
+
+#[test]
+fn a_reason_the_save_sync_gives_again_keeps_a_game_told_to_go_anyway() {
+    // whether a reason is put aside is the worker's to say, which holds its calls off the game
+    for needed in [Needed::Unsent, Needed::Unknown] {
+        let mut r = anyway(needed);
+        answer(&mut r, "Emerald", 2, Some(needed));
+        assert!(rom(r.d.path(), "Emerald").exists(), "{needed:?}");
+        let s = screen(&r.a);
+        assert_eq!(
+            (s.row, s.kept),
+            (DeleteRow::Keep, Some(Kept::Needed(needed)))
+        );
+        assert_eq!(asks(&r), []);
+        r.run(800);
+        rig_press(&mut r, Btn::Down);
+        rig_press(&mut r, Btn::A);
+        assert_eq!(asks(&r), [remove_over("Emerald", 3, needed)]);
     }
 }
 
@@ -837,7 +870,7 @@ fn the_cursor_moves_at_once_under_delete_anyway_and_only_a_waits() {
     assert!(!screen(&r.a).asking());
     r.run(700);
     rig_press(&mut r, Btn::A);
-    assert_eq!(asks(&r), [remove("Emerald", 2)]);
+    assert_eq!(asks(&r), [remove_over("Emerald", 2, Needed::Unknown)]);
     // B is taken at once, as it is on every panel
     let mut r = asked();
     answer(&mut r, "Emerald", 1, Some(Needed::Unknown));
@@ -846,7 +879,7 @@ fn the_cursor_moves_at_once_under_delete_anyway_and_only_a_waits() {
 }
 
 #[test]
-fn delete_anyway_goes_only_over_the_reason_the_panel_showed() {
+fn another_reason_is_shown_in_place_of_the_one_put_aside() {
     let mut r = anyway(Needed::Unsent);
     answer(&mut r, "Emerald", 2, Some(Needed::Unknown));
     assert!(rom(r.d.path(), "Emerald").exists());
@@ -857,7 +890,7 @@ fn delete_anyway_goes_only_over_the_reason_the_panel_showed() {
     );
     assert_eq!(
         r.a.delete_view().map(|v| v.notes),
-        Some(["Emerald".into(), "The save sync is not running.".into()])
+        Some(["Emerald".into(), "RomM may not have its save.".into()])
     );
     assert_eq!(asks(&r), []);
     // the cursor was put back once more, and A waits once more
@@ -866,8 +899,8 @@ fn delete_anyway_goes_only_over_the_reason_the_panel_showed() {
     assert_eq!(asks(&r), [], "asked by a press too soon to be meant");
     r.run(700);
     rig_press(&mut r, Btn::A);
-    assert_eq!(asks(&r), [remove("Emerald", 3)]);
-    answer(&mut r, "Emerald", 3, Some(Needed::Unknown));
+    assert_eq!(asks(&r), [remove_over("Emerald", 3, Needed::Unknown)]);
+    answer(&mut r, "Emerald", 3, None);
     assert!(!rom(r.d.path(), "Emerald").exists());
     assert_eq!(asks(&r), [RommJob::Removed(game("Emerald"))]);
 }
@@ -883,17 +916,18 @@ fn a_conflict_or_a_call_under_way_keeps_a_game_told_to_go_anyway() {
             (DeleteRow::Delete, Some(Kept::Needed(needed)))
         );
         assert_eq!(r.a.delete_view().map(|v| v.rows), Some(["KEEP", "DELETE"]));
-        // told the same once more it is still kept: that A was not on DELETE ANYWAY
+        // the row reads DELETE again, and an A on it puts nothing aside
         rig_press(&mut r, Btn::A);
+        assert_eq!(asks(&r), [remove("Emerald", 3)], "{needed:?}");
         answer(&mut r, "Emerald", 3, Some(needed));
         let s = screen(&r.a);
         assert_eq!(
             (s.row, s.kept),
             (DeleteRow::Delete, Some(Kept::Needed(needed)))
         );
-        assert!(matches!(r.a.phase(), Phase::Delete(_)), "{needed:?}");
-        // and the first reason, back again, is shown before it may be put aside
+        // nor is the first reason, back again, put aside before it has been shown again
         rig_press(&mut r, Btn::A);
+        assert_eq!(asks(&r), [remove("Emerald", 4)], "{needed:?}");
         answer(&mut r, "Emerald", 4, Some(Needed::Unsent));
         assert!(rom(r.d.path(), "Emerald").exists(), "{needed:?}");
         let s = screen(&r.a);
@@ -901,17 +935,7 @@ fn a_conflict_or_a_call_under_way_keeps_a_game_told_to_go_anyway() {
             (s.row, s.kept),
             (DeleteRow::Keep, Some(Kept::Needed(Needed::Unsent)))
         );
-        assert_eq!(asks(&r), [remove("Emerald", 3), remove("Emerald", 4)]);
     }
-}
-
-#[test]
-fn a_save_sent_since_lets_a_game_told_to_go_anyway_go() {
-    let mut r = anyway(Needed::Unsent);
-    answer(&mut r, "Emerald", 2, None);
-    assert!(!rom(r.d.path(), "Emerald").exists());
-    assert!(matches!(r.a.phase(), Phase::Shelf), "{:?}", r.a.phase());
-    assert_eq!(asks(&r), [RommJob::Removed(game("Emerald"))]);
 }
 
 #[test]
@@ -924,7 +948,27 @@ fn a_save_sync_that_does_not_answer_keeps_a_game_told_to_go_anyway() {
         (DeleteRow::Delete, Some(Kept::NoAnswer), false)
     );
     assert_eq!(r.a.delete_view().map(|v| v.rows), Some(["KEEP", "DELETE"]));
-    answer(&mut r, "Emerald", 2, Some(Needed::Unknown));
+    answer(&mut r, "Emerald", 2, None);
+    assert!(rom(r.d.path(), "Emerald").exists());
+    assert_eq!(asks(&r), []);
+    // and the next asking puts nothing aside
+    rig_press(&mut r, Btn::A);
+    assert_eq!(asks(&r), [remove("Emerald", 3)]);
+}
+
+#[test]
+fn an_answer_older_than_two_seconds_is_not_acted_on() {
+    // the worker keeps its own calls off a game it has let go only so long
+    let mut r = asked();
+    r.romm.say(RommEvent::Removable {
+        game: game("Emerald"),
+        ticket: 1,
+        needed: None,
+    });
+    r.a.update(2.5);
+    let s = screen(&r.a);
+    assert_eq!((s.kept, s.asking()), (Some(Kept::NoAnswer), false));
+    r.run(500);
     assert!(rom(r.d.path(), "Emerald").exists());
     assert_eq!(asks(&r), []);
 }
@@ -934,7 +978,7 @@ fn b_gives_up_a_game_told_to_go_anyway_and_delete_opens_afresh() {
     let mut r = anyway(Needed::Unsent);
     rig_press(&mut r, Btn::B);
     assert!(matches!(r.a.phase(), Phase::Shelf), "{:?}", r.a.phase());
-    answer(&mut r, "Emerald", 2, Some(Needed::Unsent));
+    answer(&mut r, "Emerald", 2, None);
     r.run(500);
     assert!(rom(r.d.path(), "Emerald").exists());
     assert_eq!(asks(&r), []);
@@ -946,6 +990,7 @@ fn b_gives_up_a_game_told_to_go_anyway_and_delete_opens_afresh() {
     for btn in [Btn::Down, Btn::A] {
         rig_press(&mut r, btn);
     }
+    assert_eq!(asks(&r), [remove("Emerald", 3)]);
     answer(&mut r, "Emerald", 3, Some(Needed::Unsent));
     assert!(rom(r.d.path(), "Emerald").exists());
     assert_eq!(screen(&r.a).row, DeleteRow::Keep);
@@ -957,12 +1002,15 @@ fn a_rom_that_will_not_go_anyway_is_kept_and_the_worker_is_not_told() {
     let path = rom(r.d.path(), "Emerald");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
-    answer(&mut r, "Emerald", 2, Some(Needed::Unsent));
+    answer(&mut r, "Emerald", 2, None);
     let s = screen(&r.a);
     assert_eq!((s.kept, s.asking()), (Some(Kept::Failed), false));
     assert_eq!(r.a.delete_view().map(|v| v.rows), Some(["KEEP", "DELETE"]));
     assert_eq!(stems(&r.a), ["Emerald", "Fusion"]);
     assert_eq!(asks(&r), []);
+    // a file that would not go is no reason to put aside
+    rig_press(&mut r, Btn::A);
+    assert_eq!(asks(&r), [remove("Emerald", 3)]);
 }
 
 #[test]
@@ -1135,7 +1183,7 @@ fn everything_delete_says_under_its_rows_fits_its_panel() {
 }
 
 #[test]
-fn delete_anyway_is_offered_only_where_nothing_else_would_let_the_game_go() {
+fn delete_anyway_is_offered_only_over_a_save_yet_to_be_sent_or_a_sync_not_running() {
     let plain = view("Emerald", DeleteRow::Keep, None);
     assert_eq!(plain.rows, ["KEEP", "DELETE"]);
     for kept in KEPT {
@@ -1151,7 +1199,7 @@ fn delete_anyway_is_offered_only_where_nothing_else_would_let_the_game_go() {
 }
 
 #[test]
-fn delete_anyway_fits_its_row_and_is_drawn_there() {
+fn delete_anyway_fits_the_panel_and_is_drawn_on_its_row() {
     assert_eq!(ANYWAY, "DELETE ANYWAY");
     assert!(text_width(ANYWAY) <= note_room(), "too long: {ANYWAY}");
     let unsent = Some(Kept::Needed(Needed::Unsent));

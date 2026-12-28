@@ -17,12 +17,16 @@
 //! once the ROM has gone the worker is told, and drops what it kept about the game.
 //!
 //! Two of those reasons may be put aside, or a save that RomM will not take, or a sync that will
-//! not start, would keep a game on the card for good: under a save yet to be sent, and under a
+//! not start, could keep a game on the card for good: under a save yet to be sent, and under a
 //! sync that is not running, the DELETE row reads DELETE ANYWAY and the cursor goes back to KEEP,
-//! so the game goes with a move of the cursor and A once more, and only if the worker then gives
-//! the reason the panel shows. The save stays on the card as it is, and is no longer sent. A
-//! conflict is not put aside: Grout keeps it on its books, where it would outlive its game, and
-//! Settings can settle it. Nor is a call under way, which ends by itself.
+//! so the game goes with a move of the cursor and A once more. The worker is asked again, and
+//! told the reason put aside: it lets the game go if that is the reason still, or there is none
+//! by now, and starts no call of its own about the game while the ROM goes; another reason is
+//! shown in its turn. The save stays on the card as it is and no longer waits to be sent: it
+//! goes up once the game, put back, has been played. Under a sync that is not running, a
+//! conflict or a save yet to be sent cannot be told, and goes unseen with the game. A conflict
+//! that is known is not put aside, as it is the player's to choose in, in Settings; nor is a
+//! call under way, which ends by itself.
 //!
 //! A console with no pairing keeps its last two games: one game alone goes straight in at every
 //! boot and does not come out, so the shelf and Settings would be out of reach. A paired one may
@@ -55,11 +59,13 @@ pub const TITLE: &str = "DELETE";
 
 /// How long the worker has to say whether the ROM is needed. It answers from what it has on its
 /// books, with no call to the server, so one that has not by now has fallen over, or is held up
-/// loading Grout.
+/// loading Grout. An answer is not acted on once it is older: the worker keeps its own calls off
+/// a game it has let go for much longer than this, but not for good.
 pub const ANSWER_MS: Millis = 2_000;
 
-/// How long after a game is deleted the shelf takes no A: a second press of the one that deleted
-/// it would start the game after it.
+/// How long no A is taken after one that may be pressed twice: on the shelf once a game is
+/// deleted, where the second press would start the game after it, and on DELETE once its cursor
+/// is put back on KEEP, where it would shut the panel.
 pub const SETTLE_MS: Millis = 700;
 
 /// What becomes of the rest of the game, said until a try to delete it has failed.
@@ -116,17 +122,17 @@ impl Kept {
             Kept::Needed(Needed::Unsent) => "Its save has yet to reach RomM.",
             Kept::Needed(Needed::Conflict) => "Its saves here and in RomM differ.",
             Kept::Needed(Needed::Busy) => "RomM is at work on it. Try again.",
-            Kept::Needed(Needed::Unknown) => "The save sync is not running.",
+            Kept::Needed(Needed::Unknown) => "RomM may not have its save.",
             Kept::NoAnswer => "The save sync did not answer.",
             Kept::LastTwo => "The last two games stay.",
             Kept::Failed => "It could not be deleted.",
         }
     }
 
-    /// Whether DELETE ANYWAY is offered over it: only where nothing else on the console would
-    /// ever let the game go, and the save is as safe on the card as it was.
+    /// Whether DELETE ANYWAY is offered over it: over those of the worker's reasons it says
+    /// may be put aside, and no other.
     pub fn anyway(self) -> bool {
-        matches!(self, Kept::Needed(Needed::Unsent | Needed::Unknown))
+        matches!(self, Kept::Needed(needed) if needed.anyway())
     }
 }
 
@@ -245,10 +251,10 @@ impl App {
     }
 
     /// What a press does on DELETE: Up and Down move the cursor between its two rows; A on KEEP
-    /// and B go back to the shelf, and A on DELETE deletes the game, once the worker has said
-    /// its ROM is not needed. While it has yet to say, only B is taken: the game stays, whatever
-    /// the worker says after. Just after the cursor was put back on KEEP no A is taken: a second
-    /// press of the one that asked would shut the panel before its reason was read.
+    /// and B go back to the shelf, and A on DELETE asks the worker whether the game may go, as
+    /// `delete_tick` then has it. While it has yet to say, only B is taken: the game stays,
+    /// whatever the worker says after. Just after the cursor was put back on KEEP no A is taken:
+    /// a second press of the one that asked would shut the panel before its reason was read.
     pub(crate) fn delete_input(&mut self, action: Action) {
         let now = self.now();
         let Phase::Delete(screen) = &mut self.phase else {
@@ -272,6 +278,7 @@ impl App {
     }
 
     /// Asks the worker whether the game's ROM is needed, or with no worker deletes it at once.
+    /// The worker is told the reason DELETE ANYWAY was chosen over, where it was.
     fn ask_to_delete(&mut self) {
         let now = self.now();
         let Phase::Delete(screen) = &self.phase else {
@@ -294,16 +301,20 @@ impl App {
             screen.kept = Some(Kept::Failed);
             return;
         };
-        match self.romm.ask_remove(game) {
+        // the row A was on read DELETE ANYWAY if the panel gave such a reason
+        let aside = match screen.kept {
+            Some(Kept::Needed(needed)) if needed.anyway() => Some(needed),
+            _ => None,
+        };
+        match self.romm.ask_remove(game, aside) {
             Some(ticket) => screen.asked = Some((ticket, now)),
             None => self.delete_game(),
         }
     }
 
     /// Takes the worker's answer once it has come: the game goes, or the panel says why not. A
-    /// reason that may be put aside lets the game go when it is the one the panel showed as A
-    /// was pressed, which was then on DELETE ANYWAY; the first time, or after another reason,
-    /// it is shown and the cursor goes back to KEEP.
+    /// reason that may be put aside is shown with the cursor back on KEEP, and is the worker's
+    /// to put aside when it is asked again. An answer that comes too late is none.
     pub(crate) fn delete_tick(&mut self) {
         let now = self.now();
         let Phase::Delete(screen) = &mut self.phase else {
@@ -312,20 +323,17 @@ impl App {
         let Some((ticket, since)) = screen.asked else {
             return;
         };
+        let late = now.saturating_sub(since) >= ANSWER_MS;
         let kept = match self.romm.take_removable(ticket) {
+            _ if late => Kept::NoAnswer,
             Some(None) => {
                 screen.asked = None;
                 return self.delete_game();
             }
             Some(Some(needed)) => Kept::Needed(needed),
-            None if now.saturating_sub(since) < ANSWER_MS => return,
-            None => Kept::NoAnswer,
+            None => return,
         };
         screen.asked = None;
-        if kept.anyway() && screen.kept == Some(kept) {
-            eprintln!("omega-zero: delete anyway: {}", kept.text());
-            return self.delete_game();
-        }
         if kept.anyway() {
             (screen.row, screen.put_back) = (DeleteRow::Keep, Some(now));
         }

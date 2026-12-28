@@ -55,10 +55,11 @@
   the card. Its save, its save states and its label stay, so a game put back goes on from where
   it was. A PlayStation game, which may be several files, is not deleted this way. A console that
   is not paired with RomM keeps its last two games, as one game alone goes straight in at every
-  boot and leaves no shelf to come back to. Where saves sync with RomM, a game whose save is in
-  conflict stays on the card until that is settled. One whose save is still waiting to be sent, or
-  whose save sync is not running, stays too, but its DELETE row then reads DELETE ANYWAY: that
-  takes the ROM all the same, and the save stays on the card and is no longer sent.
+  boot and leaves no shelf to come back to. Where saves sync with RomM, a game whose save is known
+  to be in conflict stays on the card until that is settled. One whose save is still waiting to be
+  sent stays too, as does any whose saves sync while the save sync is not running, but its DELETE
+  row then reads DELETE ANYWAY: that takes the ROM all the same. The save stays on the card, and
+  is sent once the game is back on the card and has been played.
 
 ## omega-zero 1.2.0
 

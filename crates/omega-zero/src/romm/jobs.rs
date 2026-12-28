@@ -30,6 +30,10 @@ const BACK_OFF: Duration = Duration::from_secs(300);
 const BUSY: Duration = Duration::from_secs(5);
 /// How often a call that is to stop is told so.
 const STOPPING: Duration = Duration::from_millis(100);
+/// How long no call starts about a game the player was let delete over a save yet to be sent:
+/// the app deletes the ROM within the time it gives an answer, far less than this, or not at
+/// all.
+const GOING: Duration = Duration::from_secs(60);
 /// Seconds Grout gives one request.
 const API_TIMEOUT: u64 = 10;
 
@@ -78,10 +82,14 @@ pub enum RommJob {
     /// The player wants `game` off the card: say whether its ROM is needed there still, in a
     /// `Removable` with the same ticket. `paired` is whether the console holds a pairing as the
     /// app has it, which it may while Grout cannot be used: what is owed cannot be told then.
+    /// `aside` is the reason the player was last given and chose to delete the game over, if
+    /// they did: where that is the reason still, and one that may be put aside, the ROM is said
+    /// not to be needed, and no call about the game starts while it goes.
     Remove {
         game: Game,
         ticket: u64,
         paired: bool,
+        aside: Option<Needed>,
     },
     /// `game`'s ROM has left the card, after a `Removable` that said it was not needed: nothing
     /// more is kept about the game, and nothing asked of Grout about it.
@@ -103,6 +111,15 @@ pub enum Needed {
     /// Its save has yet to reach RomM: it waits to be sent, or for its turn in a sync of every
     /// game.
     Unsent,
+}
+
+impl Needed {
+    /// Whether the player may have the game deleted over it, as they could not otherwise while
+    /// RomM will not take the save or Grout cannot be used: the save stays on the card as it
+    /// is. A conflict is the player's to settle first, and a call under way ends by itself.
+    pub fn anyway(self) -> bool {
+        matches!(self, Needed::Unsent | Needed::Unknown)
+    }
 }
 
 /// Why a game's save did not sync.
@@ -343,6 +360,9 @@ pub struct Runner {
     pull: Option<(Game, u64)>,
     skipped: bool,
     resolves: VecDeque<(Game, Keep)>,
+    /// A game the player was let delete over what is owed for it, and until when no call about
+    /// it starts.
+    going: Option<(Game, Instant)>,
     all: All,
     refresh_wanted: bool,
     /// Games Grout did not know, waiting for the card to be scanned again.
@@ -442,6 +462,7 @@ impl Runner {
             pull: None,
             skipped: false,
             resolves: VecDeque::new(),
+            going: None,
             all: All::default(),
             refresh_wanted: false,
             unknown: HashSet::new(),
@@ -607,8 +628,15 @@ impl Runner {
                 game,
                 ticket,
                 paired,
+                aside,
             } => {
-                let needed = self.needed(&game, paired);
+                let mut needed = self.needed(&game, paired);
+                // the player was given this very reason, and chose to delete the game over it
+                if needed.is_some_and(Needed::anyway) && needed == aside {
+                    eprintln!("omega-zero: romm: delete anyway: {}", game.key());
+                    self.going = Some((game.clone(), Instant::now() + GOING));
+                    needed = None;
+                }
                 self.emit(RommEvent::Removable {
                     game,
                     ticket,
@@ -659,17 +687,36 @@ impl Runner {
         unsent.then_some(Needed::Unsent)
     }
 
+    /// Whether `game` is one the player was let delete a moment ago, its ROM going or gone.
+    fn going(&self, game: &Game, now: Instant) -> bool {
+        let still = |(g, until): &(Game, Instant)| g == game && now < *until;
+        self.going.as_ref().is_some_and(still)
+    }
+
     /// Drops all that is kept about `game`, whose ROM has left the card: nothing is left to
-    /// start a call about it, and a save that waited to be sent is not sent without its ROM.
+    /// start a call about it, and a save that waited to be sent, or for its turn in a sync of
+    /// every game, is not sent without its ROM.
     fn forget(&mut self, game: &Game) {
         self.unknown.remove(game);
         self.scanned.remove(game);
         self.game_at.remove(game);
+        self.going.take_if(|(g, _)| g == game);
         let listed = self.pending.all().into_iter().find(|(g, _)| g == game);
         if let Some((_, asking)) = listed {
             self.pending.sent(game, asking);
         }
         self.issue(game, None);
+        let waited = self.all.left.len();
+        self.all.left.retain(|g| g != game);
+        // a game being synced says how far the sync of every game is, or ends it, once done
+        let both = |r: &Running| matches!(r.call, Call::Main(Main::Both(..)));
+        if self.all.left.len() == waited || self.calls.iter().any(both) {
+            return;
+        }
+        match self.all.left.is_empty() {
+            true => self.end_all(),
+            false => self.progress(),
+        }
     }
 
     /// Gives up the conflicts waiting to be settled that `which` names. One settled later than
@@ -928,10 +975,11 @@ impl Runner {
             return Some(Main::Pull(game, ticket));
         }
         if due(self.push_at, now) {
-            let push =
-                self.pending.all().into_iter().find(|(g, _)| {
-                    !self.unknown.contains(g) && due(self.game_at.get(g).copied(), now)
-                });
+            let push = self.pending.all().into_iter().find(|(g, _)| {
+                !self.unknown.contains(g)
+                    && !self.going(g, now)
+                    && due(self.game_at.get(g).copied(), now)
+            });
             if let Some((game, asking)) = push {
                 return Some(Main::Push(game, asking));
             }
@@ -943,7 +991,9 @@ impl Runner {
             return Some(Main::Refresh);
         }
         if !self.refresh_wanted && due(self.push_at, now) {
-            let game = self.all.left.pop_front()?;
+            // one that is going keeps its turn, for `forget` to take from it
+            let next = self.all.left.iter().position(|g| !self.going(g, now))?;
+            let game = self.all.left.remove(next)?;
             return Some(Main::Both(game, self.all.migrate));
         }
         None
