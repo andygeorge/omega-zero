@@ -20,7 +20,7 @@ use omega_zero::audio::Sfx;
 use omega_zero::emu::{EmuHandle, Speed};
 use omega_zero::screens::bar::SWAP;
 use omega_zero::session::Session;
-use omega_zero::video_mode::{video_mode_for, VideoMode, VIDEO_MODE_FILE};
+use omega_zero::video_mode::{screen, video_mode_for, VideoMode, VIDEO_MODE_FILE};
 
 fn play(a: &mut App) {
     a.apply(Action::GbaDown(Btn::A));
@@ -2012,23 +2012,58 @@ fn l_and_r_change_the_mode_on_a_game_boy_cart_and_not_on_a_gba_one() {
         "it did not open actual size"
     );
 
+    let drawn = |mode| screen(Platform::Gb, mode);
+    assert_eq!(s.app().screen(), drawn(VideoMode::Actual));
+
     s.feed([RawEvent::Down(Btn::L1)], 100);
     assert_eq!(
-        s.app().source_rect(),
-        GB_WINDOW,
-        "L did not stretch the picture"
+        s.app().screen(),
+        drawn(VideoMode::Aspect),
+        "L did not make the picture as large as its shape lets it be"
     );
+    assert_eq!(s.app().source_rect(), GB_WINDOW);
     assert_eq!(pad(&s) & ButtonMask::L, 0, "L reached the game as well");
     s.feed([RawEvent::Up(Btn::L1)], 120);
 
+    s.feed([RawEvent::Down(Btn::L1)], 140);
+    assert_eq!(
+        s.app().screen(),
+        drawn(VideoMode::Stretch),
+        "a second L did not stretch the picture"
+    );
+    s.feed([RawEvent::Up(Btn::L1)], 160);
+    s.feed([RawEvent::Down(Btn::L1)], 180);
+    assert_eq!(
+        s.app().screen(),
+        drawn(VideoMode::Stretch),
+        "a third L went on from the largest size"
+    );
+    s.feed([RawEvent::Up(Btn::L1)], 190);
+
     s.feed([RawEvent::Down(Btn::R1)], 200);
     assert_eq!(
-        s.app().source_rect(),
-        WHOLE_TEXTURE,
-        "R did not give it back"
+        s.app().screen(),
+        drawn(VideoMode::Aspect),
+        "R did not go one size down"
     );
     assert_eq!(pad(&s) & ButtonMask::R, 0, "R reached the game as well");
     s.feed([RawEvent::Up(Btn::R1)], 220);
+
+    s.feed([RawEvent::Down(Btn::R1)], 240);
+    assert_eq!(
+        s.app().screen(),
+        drawn(VideoMode::Actual),
+        "a second R did not give the actual size back"
+    );
+    assert_eq!(s.app().source_rect(), WHOLE_TEXTURE);
+    s.feed([RawEvent::Up(Btn::R1)], 260);
+    s.feed([RawEvent::Down(Btn::R1)], 280);
+    assert_eq!(
+        s.app().screen(),
+        drawn(VideoMode::Actual),
+        "a third R went on from the smallest size"
+    );
+    s.feed([RawEvent::Up(Btn::R1)], 290);
 
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     let mut s = session_playing(d.path());
@@ -2112,7 +2147,7 @@ fn the_picture_mode_is_remembered_per_system() {
     let mut s = session_playing(d.path());
     s.feed([RawEvent::Down(Btn::L1)], 100);
     s.feed([RawEvent::Up(Btn::L1)], 120);
-    assert_eq!(video_mode_for(d.path(), Platform::Gb), VideoMode::Stretch);
+    assert_eq!(video_mode_for(d.path(), Platform::Gb), VideoMode::Aspect);
     assert_eq!(
         video_mode_for(d.path(), Platform::Gbc),
         VideoMode::Actual,
@@ -2122,18 +2157,32 @@ fn the_picture_mode_is_remembered_per_system() {
         std::fs::read_to_string(d.path().join(VIDEO_MODE_FILE))
             .unwrap()
             .trim(),
-        "GB = stretch",
+        "GB = aspect",
         "the mode is not kept under the system's name"
     );
     drop(s);
 
     let mut s = session_playing(d.path());
     assert_eq!(
-        s.app().source_rect(),
-        GB_WINDOW,
+        s.app().screen(),
+        screen(Platform::Gb, VideoMode::Aspect),
+        "the cart did not come back kept to its shape"
+    );
+    s.feed([RawEvent::Down(Btn::L1)], 100);
+    s.feed([RawEvent::Up(Btn::L1)], 120);
+    assert_eq!(video_mode_for(d.path(), Platform::Gb), VideoMode::Stretch);
+    drop(s);
+
+    let mut s = session_playing(d.path());
+    assert_eq!(
+        s.app().screen(),
+        screen(Platform::Gb, VideoMode::Stretch),
         "the cart did not come back stretched"
     );
     s.feed([RawEvent::Down(Btn::R1)], 100);
+    s.feed([RawEvent::Up(Btn::R1)], 120);
+    assert_eq!(video_mode_for(d.path(), Platform::Gb), VideoMode::Aspect);
+    s.feed([RawEvent::Down(Btn::R1)], 140);
     assert_eq!(video_mode_for(d.path(), Platform::Gb), VideoMode::Actual);
     assert_eq!(s.app().source_rect(), WHOLE_TEXTURE);
 }

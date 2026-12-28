@@ -11,8 +11,9 @@ const _: () = assert!(
 );
 
 /// How a game's picture is scaled. A handheld's is its actual size or stretched over the
-/// canvas. A television's console's is its actual size, at the largest whole scale the canvas
-/// holds; a television's 4:3, as large as the canvas holds; or stretched over all of it.
+/// canvas, and a Game Boy's, between the two, its own 10:9 as large as its screen holds. A
+/// television's console's is its actual size, at the largest whole scale the canvas holds; a
+/// television's 4:3, as large as the canvas holds; or stretched over all of it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum VideoMode {
     #[default]
@@ -58,6 +59,24 @@ impl VideoMode {
             VideoMode::Stretch => VideoMode::Actual,
         }
     }
+
+    /// The mode L1 goes to from this one on a Game Boy, the next size up: actual size, its own
+    /// shape as large as its screen holds, then stretched, where it stays.
+    pub fn larger(self) -> VideoMode {
+        match self {
+            VideoMode::Actual => VideoMode::Aspect,
+            VideoMode::Aspect | VideoMode::Stretch => VideoMode::Stretch,
+        }
+    }
+
+    /// The mode R1 goes to from this one on a Game Boy, the next size down, to stay at its
+    /// actual size.
+    pub fn smaller(self) -> VideoMode {
+        match self {
+            VideoMode::Stretch => VideoMode::Aspect,
+            VideoMode::Aspect | VideoMode::Actual => VideoMode::Actual,
+        }
+    }
 }
 
 /// The mode every game of `platform` is played in: the one its system was last left in, kept
@@ -74,14 +93,14 @@ pub fn write_video_mode(root: &Path, platform: Platform, mode: VideoMode) -> std
 }
 
 /// The part of the game texture a picture mode shows: a Game Boy game's own window when it is
-/// stretched, otherwise all of it. A SNES or PlayStation picture fills the texture, which takes
-/// each frame's size.
+/// kept to its shape or stretched, otherwise all of it. A SNES or PlayStation picture fills the
+/// texture, which takes each frame's size.
 pub fn source_rect(platform: Platform, mode: VideoMode) -> [f32; 4] {
     if is_console(platform) {
         return WHOLE_TEXTURE;
     }
     let (w, h) = platform.picture();
-    if mode != VideoMode::Stretch || (w, h) == (SRC_W, SRC_H) || w > SRC_W || h > SRC_H {
+    if mode == VideoMode::Actual || (w, h) == (SRC_W, SRC_H) || w > SRC_W || h > SRC_H {
         return WHOLE_TEXTURE;
     }
     let x = SRC_W.saturating_sub(w) / 2;
@@ -109,7 +128,7 @@ pub fn screen(platform: Platform, mode: VideoMode) -> Screen {
 }
 
 /// The screen for a game whose last picture was `frame` pixels wide and high. Only a SNES or
-/// PlayStation game's layout follows its frames; a handheld's is always the GBA screen's.
+/// PlayStation game's layout follows its frames; a handheld's is laid out for the GBA screen.
 pub fn screen_for(platform: Platform, mode: VideoMode, frame: (u32, u32)) -> Screen {
     screen_on_frame(canvas(), platform, mode, frame)
 }
@@ -157,10 +176,14 @@ pub fn screen_on_frame(
             (spare * 3.0 / 8.0).round()
         };
         let rect = [(cw - FRAME.0) / 2.0, top, FRAME.0, FRAME.1];
+        let view = match (platform, mode) {
+            (Platform::Gb | Platform::Gbc, VideoMode::Aspect) => own_shape(rect, platform, uv),
+            _ => lcd(rect, uv),
+        };
         return Screen {
-            view: lcd(rect, uv),
+            view,
             still: lcd(rect, actual),
-            bands: around(c, rect),
+            bands: around(c, view.rect),
         };
     }
     match platform {
@@ -185,7 +208,8 @@ pub fn screen_on_frame(
         Platform::Gb | Platform::Gbc => {
             let whole = [(cw - FRAME.0) / 2.0, (ch - FRAME.1) / 2.0, FRAME.0, FRAME.1];
             let view = match mode {
-                VideoMode::Actual | VideoMode::Aspect => lcd(whole, actual),
+                VideoMode::Actual => lcd(whole, actual),
+                VideoMode::Aspect => own_shape([0.0, 0.0, cw, ch], platform, uv),
                 VideoMode::Stretch => lcd([0.0, 0.0, cw, ch], uv),
             };
             Screen {
@@ -212,6 +236,28 @@ fn lcd(rect: [f32; 4], uv: [f32; 4]) -> GameView {
         rect,
         uv,
         filter: Filter::Lcd3x,
+    }
+}
+
+/// A Game Boy game's own window, `uv` of the texture, kept to its shape and as large as
+/// `within` holds, in the middle of it. `within` is the screen a stretched picture fills, the
+/// 3x frame or all of 640x480, so the picture is 533x480 on every canvas: larger than its
+/// actual size, never larger than stretched, and inside the rect a screenshot is shown in.
+/// That is three and a third panel pixels to a game pixel, no scale for the 3x mask, so it is
+/// drawn through the sharp filter, as a GBA game is on 640x480.
+fn own_shape(within: [f32; 4], platform: Platform, uv: [f32; 4]) -> GameView {
+    let [x, y, sw, sh] = within;
+    let (pw, ph) = platform.picture();
+    let (w, h) = largest(sw, sh, pw as f32, ph as f32);
+    GameView {
+        rect: [
+            x + ((sw - w) / 2.0).round(),
+            y + ((sh - h) / 2.0).round(),
+            w,
+            h,
+        ],
+        uv,
+        filter: Filter::Sharp,
     }
 }
 
@@ -300,10 +346,15 @@ fn ps1_whole(cw: f32, ch: f32, lines: u32) -> (f32, f32) {
 
 /// The largest 4:3 rect the canvas holds.
 fn four_three(cw: f32, ch: f32) -> (f32, f32) {
-    if cw * 3.0 > ch * 4.0 {
-        ((ch * 4.0 / 3.0).round(), ch)
+    largest(cw, ch, 4.0, 3.0)
+}
+
+/// The largest rect of the shape `w` by `h` that `cw` by `ch` holds.
+fn largest(cw: f32, ch: f32, w: f32, h: f32) -> (f32, f32) {
+    if cw * h > ch * w {
+        ((ch * w / h).round(), ch)
     } else {
-        (cw, (cw * 3.0 / 4.0).round())
+        (cw, (cw * h / w).round())
     }
 }
 
