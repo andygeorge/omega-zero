@@ -1,0 +1,34 @@
+# omega-zero's card as Grout is to see it. There is no [states] here on purpose: RomM carries a
+# game's old resume state into another device's newer snapshot, and a pull would then leave that
+# state to win over the save it came with. pull.rs moves the resume state aside instead.
+id = "omega-zero"
+name = "omega-zero"
+maintained = "community"
+
+[paths]
+card = { value = "{env.OMEGA_ROOT}" }
+roms = { value = "{card}/Games" }
+bios = { value = "{card}/BIOS" }
+saves = { value = "{card}/Saves" }
+
+[rom_folders]
+style = { value = "plain" }
+multi_file_games = { value = false }
+
+[saves]
+layout = { value = "per-emulator" }
+naming = { value = "retroarch" }
+save_ext = { value = "sav" }
+
+[gamelist]
+format = "none"
+
+[platforms]
+gb = { roms = ["GB"], saves = ["GB"] }
+gbc = { roms = ["GBC"], saves = ["GBC"] }
+gba = { roms = ["GBA"], saves = ["GBA"] }
+snes = { roms = ["SNES"], saves = ["SNES"] }
+sfam = { roms = ["SNES"], saves = ["SNES"] }
+
+[devices]
+default = "generic"

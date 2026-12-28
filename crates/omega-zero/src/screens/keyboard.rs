@@ -49,6 +49,7 @@ pub(crate) fn typing_of(phase: &Phase) -> Option<TypingView<'_>> {
             keys: &t.keys,
             refused: false,
         }),
+        Phase::Romm(screen) => screen.typing(),
         _ => None,
     }
 }

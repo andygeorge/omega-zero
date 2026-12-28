@@ -147,6 +147,24 @@ impl Shelf {
         }
     }
 
+    /// Puts `cart` in where a scan would have it, staying on the cart the shelf is on.
+    pub fn add(&mut self, cart: Cart, face: TexId) {
+        let at = self
+            .carts
+            .iter()
+            .position(|c| omega_store::sort_key(&c.stem) > omega_store::sort_key(&cart.stem))
+            .unwrap_or(self.carts.len());
+        let on = match self.carts.is_empty() {
+            false if at <= self.index => self.index + 1,
+            _ => self.index,
+        };
+        self.models.insert(at, model_of(&cart));
+        self.discs.insert(at, disc::stack_of(&cart));
+        self.faces.insert(at.min(self.faces.len()), face);
+        self.carts.insert(at, cart);
+        self.select(on);
+    }
+
     pub fn select(&mut self, i: usize) {
         self.index = i;
         self.scroll = i as f32;

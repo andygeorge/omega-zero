@@ -33,6 +33,8 @@ pub mod opening;
 pub mod persist;
 pub mod resample;
 pub mod rewind;
+pub mod romm;
+pub mod romm_screen;
 pub mod root;
 pub mod screens;
 pub mod session;

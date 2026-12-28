@@ -11,6 +11,8 @@ vars:
   SNES9X_COMMIT: fae2fea08f74180759ef540ee94259213f503480
   SUPAFAUST_COMMIT: 642d1d1b6684aa7e306a02a89885f3f5456a5157
   PCSX_COMMIT: c8816799b50388e61cfe237fe2cdbb7d8175f20a
+  # rommapp/grout, for libgrout. A new pin needs licenses/grout-* and sigil-* redone
+  GROUT_COMMIT: 0e540c71dcc667dc9706d1565a2ad59ba5729173
   # The libretro names of the cores the device bundle ships, <name>_libretro.so in System/
   DEVICE_CORES: mgba gpsp snes9x mednafen_supafaust pcsx_rearmed
   # The cores built by cores/<name>/build.sh whose source archive ships in System/licenses/
@@ -465,6 +467,18 @@ tasks:
     desc: Build every core the device bundle ships, mGBA, gpSP, Snes9x, Supafaust and pcsx_rearmed
     deps: [core:device, core:gpsp, core:snes9x, core:supafaust, core:pcsx]
 
+  libgrout:device:
+    desc: >-
+      Build the aarch64 linux libgrout RomM library from the pinned rommapp/grout commit, by
+      Grout's own docker build. Needs jq and docker with buildx, and qemu off arm64
+    status:
+      - test -f vendor/libgrout.so
+      - test "$(cat vendor/libgrout.so.meta 2>/dev/null)" = "$(sh cores/grout/build.sh stamp {{.GROUT_COMMIT}})"
+    cmds:
+      - sh cores/grout/build.sh build {{.GROUT_COMMIT}} target-device/libgrout vendor/libgrout.so
+      - file vendor/libgrout.so | grep -q aarch64
+      - 'echo "built vendor/libgrout.so from grout @ {{.GROUT_COMMIT}}"'
+
   device:sh:
     desc: >-
       Run CMD on the box the device build wants, fetching one if this is not it. The container
@@ -513,7 +527,7 @@ tasks:
 
   dist:device:
     desc: Build the SD2 tree for an H700 device, OUT defaults to ./dist-device
-    deps: [cores:device, build:device]
+    deps: [cores:device, libgrout:device, build:device]
     vars:
       OUT: '{{.OUT | default "dist-device"}}'
     cmds:
@@ -529,7 +543,15 @@ tasks:
           file "vendor/${lib}_libretro.so" | grep -q aarch64
           cp "vendor/${lib}_libretro.so" {{.OUT}}/System/
         done
+      - |
+        set -eu
+        file vendor/libgrout.so | grep -q aarch64
+        cp vendor/libgrout.so {{.OUT}}/System/
       - cp -r licenses {{.OUT}}/System/licenses
+      - |
+        set -euo pipefail
+        commit="$(grep '^commit=' vendor/libgrout.so.meta | cut -d= -f2)"
+        cp vendor/libgrout.so.meta "{{.OUT}}/System/licenses/grout-${commit}.meta"
       - |
         set -euo pipefail
         sha="$(cat vendor/gpsp-src.sha)"
@@ -563,7 +585,7 @@ tasks:
 
   deploy:device:
     desc: Build and push onto a device over adb, then restart it. SD defaults to /mnt/sdcard
-    deps: [cores:device, build:device]
+    deps: [cores:device, libgrout:device, build:device]
     vars:
       SD: '{{.SD | default "/mnt/sdcard"}}'
     cmds:
@@ -573,6 +595,7 @@ tasks:
         for lib in {{.DEVICE_CORES}}; do
           file "vendor/${lib}_libretro.so" | grep -q aarch64
         done
+        file vendor/libgrout.so | grep -q aarch64
       - adb push target-device/device/omega-zero '{{.SD}}/System/omega-zero'
       - for f in card/System/*; do adb push "$f" '{{.SD}}/System/'; done
       - |
@@ -580,7 +603,12 @@ tasks:
         for lib in {{.DEVICE_CORES}}; do
           adb push "vendor/${lib}_libretro.so" "{{.SD}}/System/${lib}_libretro.so"
         done
+      - adb push vendor/libgrout.so '{{.SD}}/System/libgrout.so'
       - adb push licenses '{{.SD}}/System/'
+      - |
+        set -euo pipefail
+        commit="$(grep '^commit=' vendor/libgrout.so.meta | cut -d= -f2)"
+        adb push vendor/libgrout.so.meta "{{.SD}}/System/licenses/grout-${commit}.meta"
       - |
         set -euo pipefail
         sha="$(cat vendor/gpsp-src.sha)"
@@ -628,8 +656,8 @@ tasks:
       repo's root (git ignores it), else root; the console shows its password under Settings >
       Network, Y on SSH. PROFILE defaults to device-dev, quick to build; PROFILE=device
       copies the shipping build. SCRIPTS=1 copies card/System's scripts too. CORES=1 builds
-      the five cores the bundle ships and copies them into System/ too. A game still running
-      loses whatever it has not saved
+      the five cores the bundle ships, and libgrout, and copies them into System/ too. A game
+      still running loses whatever it has not saved
     vars:
       PROFILE: '{{.PROFILE | default "device-dev"}}'
     env:
@@ -641,10 +669,12 @@ tasks:
     cmds:
       - task: cores:device
         if: '[ -n "{{.CORES}}" ]'
+      - task: libgrout:device
+        if: '[ -n "{{.CORES}}" ]'
       - task: build:device
         vars:
           PROFILE: '{{.PROFILE}}'
-      - sh scripts/console.sh deploy target-device/{{.PROFILE}}/omega-zero {{if .SCRIPTS}}card/System/*.sh{{end}}
+      - sh scripts/console.sh deploy target-device/{{.PROFILE}}/omega-zero {{if .CORES}}vendor/libgrout.so{{end}} {{if .SCRIPTS}}card/System/*.sh{{end}}
 
   log:wifi:
     desc: >-

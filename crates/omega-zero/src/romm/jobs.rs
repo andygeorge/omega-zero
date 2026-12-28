@@ -1,0 +1,1435 @@
+//! When a game's save goes to RomM and when it comes from there. One thread takes the jobs the
+//! app asks for and what Grout answers, and each call to Grout runs on a thread of its own.
+//!
+//! One call that touches saves or the library runs at a time, a game about to open first. No
+//! save is written under a running game: while one is open only sends run, and a game that asked
+//! for its save is told to go on only once nothing can write that save any more, even when the
+//! player would not wait.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use omega_store::{scan, Platform};
+use serde_json::{json, Value};
+
+use super::conf::RommConf;
+use super::game::Game;
+use super::grout::{Engine, GroutError, Reply};
+use super::pending::Pending;
+use super::pull;
+
+/// How long a server that could not be reached is left alone.
+const RETRY: Duration = Duration::from_secs(30);
+/// How long one that said no, or a game that failed, is.
+const BACK_OFF: Duration = Duration::from_secs(300);
+/// How long to wait out a call of Grout's own, such as a game it is installing.
+const BUSY: Duration = Duration::from_secs(5);
+/// How often a call that is to stop is told so.
+const STOPPING: Duration = Duration::from_millis(100);
+/// Seconds Grout gives one request.
+const API_TIMEOUT: u64 = 10;
+
+/// RomM's names for the systems whose games sync. The Super Famicom has one of its own.
+const SLUGS: [&str; 5] = ["gb", "gbc", "gba", "snes", "sfam"];
+
+/// Which save a conflict is settled with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Keep {
+    Card,
+    Romm,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum RommJob {
+    /// The server set up, asked once at boot and again when it changes.
+    Start(RommConf),
+    /// Whether there is a network to use. Without one, nothing is tried.
+    Online(bool),
+    Pair(RommConf),
+    CancelPair,
+    Disconnect,
+    /// `game` opens without asking for its save.
+    Hold(Game),
+    /// `game` is about to open: bring its save down. A `Ready` with the same ticket answers,
+    /// unless another `Pull` or a `Free` comes first. The ticket is the asker's own count, so
+    /// that an answer to an asking it has given up is not taken for the one it waits on.
+    Pull(Game, u64),
+    /// The player will not wait for the save asked for. The `Ready` still comes.
+    Skip,
+    /// `game`'s save was written: send it.
+    Push(Game),
+    /// No game is open any more.
+    Free,
+    /// Settles a conflict, at once or not at all. Only for a game that is not open, and one
+    /// about to open waits for the `Resolved`.
+    Resolve(Game, Keep),
+    /// Syncs every game on the card, both ways. `migrate` also takes up saves RomM holds from
+    /// before it kept them by console.
+    SyncAll {
+        migrate: bool,
+    },
+    StopAll,
+}
+
+/// Why a game's save did not sync.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Unsynced {
+    Unpaired,
+    Offline,
+    Skipped,
+    /// The core the game runs on keeps its save as Grout cannot read it.
+    Unsupported,
+    NotInRomm,
+    /// RomM's only save of it is from before it kept them by console.
+    OldSave,
+    Failed,
+}
+
+/// What came of asking for a game's save.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Pulled {
+    /// The save on the card is the one to play.
+    Same,
+    /// The save was replaced with RomM's. The game's resume state is out of its way, or if
+    /// `settled` is false could not be moved and must not be opened from.
+    New {
+        settled: bool,
+    },
+    /// Both changed, for Grout's reason, and neither was touched.
+    Conflict(String),
+    Not(Unsynced),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Trouble {
+    Conflict(String),
+    NotInRomm,
+    OldSave,
+    /// The game was opened before its save had come.
+    NotPulled,
+    SyncFailed,
+    InstallFailed,
+    InstallsOff,
+    NoPermission,
+    RefreshFailed,
+}
+
+/// Something the player should know of, until it is put right.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Issue {
+    /// The game's name, or empty for the server's own trouble.
+    pub name: String,
+    pub game: Option<Game>,
+    pub trouble: Trouble,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum PairFail {
+    Offline,
+    /// Whatever else went wrong; the log says what.
+    Failed,
+    TooOld,
+    Denied,
+    Expired,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum RommEvent {
+    NoLibrary,
+    PairShow {
+        url: String,
+        code: String,
+    },
+    PairFailed(PairFail),
+    Paired {
+        device_id: String,
+    },
+    Unpaired,
+    /// Whether RomM answers.
+    Server(bool),
+    /// `game` may open now, whatever came of its save.
+    Ready {
+        game: Game,
+        ticket: u64,
+        pulled: Pulled,
+    },
+    Resolved {
+        game: Game,
+        ok: bool,
+    },
+    /// How far `SyncAll` has got. It is over when the two are equal.
+    Progress {
+        done: usize,
+        total: usize,
+    },
+    /// A game sent from RomM is on the card.
+    Installed {
+        platform: Platform,
+        stem: String,
+    },
+    Issues(Vec<Issue>),
+}
+
+pub trait RommJobs: Send {
+    fn ask(&mut self, job: RommJob);
+
+    fn news(&mut self) -> Vec<RommEvent>;
+}
+
+/// No RomM at all: a game is told to open at once.
+#[derive(Default)]
+pub struct NoRomm {
+    news: Vec<RommEvent>,
+}
+
+impl RommJobs for NoRomm {
+    fn ask(&mut self, job: RommJob) {
+        if let RommJob::Pull(game, ticket) = job {
+            self.news.push(RommEvent::Ready {
+                game,
+                ticket,
+                pulled: Pulled::Not(Unsynced::Unpaired),
+            });
+        }
+    }
+
+    fn news(&mut self) -> Vec<RommEvent> {
+        std::mem::take(&mut self.news)
+    }
+}
+
+pub type Opener = Box<dyn FnOnce(Sender<(i64, Value)>) -> Result<Arc<dyn Engine>, String> + Send>;
+
+/// A call to Grout under way.
+#[derive(Clone, PartialEq, Debug)]
+enum Call {
+    PairStart,
+    PairWait,
+    Watch,
+    Main(Main),
+}
+
+/// The calls that run one at a time.
+#[derive(Clone, PartialEq, Debug)]
+enum Main {
+    Refresh,
+    /// With its ticket.
+    Pull(Game, u64),
+    /// With the number of its asking on the pending list.
+    Push(Game, u64),
+    Resolve(Game, Keep),
+    Both(Game, bool),
+}
+
+impl Main {
+    /// The game whose save the call may write.
+    fn writes(&self) -> Option<&Game> {
+        match self {
+            Main::Pull(g, _) | Main::Resolve(g, _) | Main::Both(g, _) => Some(g),
+            Main::Push(..) | Main::Refresh => None,
+        }
+    }
+}
+
+/// Counts a call that may write a save for as long as it runs, even should the worker fall over.
+struct Out(Arc<AtomicUsize>);
+
+impl Out {
+    fn new(calls: &Arc<AtomicUsize>) -> Out {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Out(calls.clone())
+    }
+}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct Running {
+    id: i64,
+    call: Call,
+    /// Its answer is no longer wanted.
+    dropped: bool,
+    /// To be cancelled, over and over until it returns: Grout forgets a cancel that reaches it
+    /// before the call does.
+    stop: bool,
+}
+
+pub enum Work {
+    Job(RommJob),
+    Event(i64, Value),
+    Done(i64, Reply),
+}
+
+/// What a call about one game came to.
+enum Outcome {
+    Fine,
+    Conflict(String),
+    Not(Unsynced),
+    Unreachable,
+    Busy,
+    Unauthorized,
+}
+
+#[derive(Default)]
+struct All {
+    left: VecDeque<Game>,
+    total: usize,
+    migrate: bool,
+}
+
+pub struct Runner {
+    root: PathBuf,
+    pending: Arc<Pending>,
+    opener: Option<Opener>,
+    engine: Option<Arc<dyn Engine>>,
+    back: Sender<Work>,
+    tx: Sender<RommEvent>,
+    next_id: i64,
+    calls: Vec<Running>,
+    out: Arc<AtomicUsize>,
+    conf: Option<RommConf>,
+    paired: bool,
+    leaving: bool,
+    /// A pairing asked for while the last one is still being left.
+    pair_next: Option<RommConf>,
+    online: bool,
+    server: Option<bool>,
+    /// The game open, or about to be.
+    held: Option<Game>,
+    pull: Option<(Game, u64)>,
+    skipped: bool,
+    resolves: VecDeque<(Game, Keep)>,
+    all: All,
+    refresh_wanted: bool,
+    /// Games Grout did not know, waiting for the card to be scanned again.
+    unknown: HashSet<Game>,
+    /// Those the last scan was meant to find.
+    scanned: HashSet<Game>,
+    watch_at: Option<Instant>,
+    refresh_at: Option<Instant>,
+    push_at: Option<Instant>,
+    game_at: HashMap<Game, Instant>,
+    issues: BTreeMap<String, Issue>,
+    shown: Vec<Issue>,
+}
+
+fn device_name() -> String {
+    match omega_power::baseos_release().and_then(|r| r.model) {
+        Some(model) => format!("omega-zero on {model}"),
+        None => "omega-zero".to_string(),
+    }
+}
+
+fn due(at: Option<Instant>, now: Instant) -> bool {
+    at.is_none_or(|at| now >= at)
+}
+
+fn outcome_of(reply: &Reply) -> Outcome {
+    let report = match reply {
+        Ok(report) => report,
+        Err(e) => {
+            return match e.code.as_str() {
+                "server_unreachable" | "rate_limited" => Outcome::Unreachable,
+                "busy" => Outcome::Busy,
+                "unauthorized" | "not_configured" => Outcome::Unauthorized,
+                "cancelled" => Outcome::Not(Unsynced::Skipped),
+                _ => Outcome::Not(Unsynced::Failed),
+            }
+        }
+    };
+    // Grout keeps the action it set out on when it ends some other way, so how it ended is
+    // looked at first
+    let line = &report["lines"][0];
+    let reason = line["reason"].as_str().unwrap_or("");
+    match line["outcome"].as_str() {
+        Some("recorded") => Outcome::Conflict(reason.to_string()),
+        Some("done" | "deferred") => Outcome::Fine,
+        Some("skipped") if line["action"] == "nothing" => Outcome::Fine,
+        Some("skipped") => match reason {
+            "untracked" => Outcome::Not(Unsynced::NotInRomm),
+            "skip-legacy-saves" => Outcome::Not(Unsynced::OldSave),
+            _ => Outcome::Not(Unsynced::Failed),
+        },
+        _ => Outcome::Not(Unsynced::Failed),
+    }
+}
+
+fn log_report(what: &str, game: &Game, reply: &Reply) {
+    match reply {
+        Ok(report) => {
+            let line = &report["lines"][0];
+            eprintln!(
+                "omega-zero: romm: {what} {}: {} {} {}",
+                game.key(),
+                line["reason"].as_str().unwrap_or("no report"),
+                line["outcome"].as_str().unwrap_or(""),
+                line["error"].as_str().unwrap_or("")
+            );
+        }
+        Err(e) => eprintln!("omega-zero: romm: {what} {}: {e}", game.key()),
+    }
+}
+
+impl Runner {
+    pub fn new(
+        root: PathBuf,
+        pending: Arc<Pending>,
+        opener: Opener,
+        back: Sender<Work>,
+        tx: Sender<RommEvent>,
+    ) -> Runner {
+        Runner {
+            root,
+            pending,
+            opener: Some(opener),
+            engine: None,
+            back,
+            tx,
+            next_id: 0,
+            calls: Vec::new(),
+            out: Arc::default(),
+            conf: None,
+            paired: false,
+            leaving: false,
+            pair_next: None,
+            online: false,
+            server: None,
+            held: None,
+            pull: None,
+            skipped: false,
+            resolves: VecDeque::new(),
+            all: All::default(),
+            refresh_wanted: false,
+            unknown: HashSet::new(),
+            scanned: HashSet::new(),
+            watch_at: None,
+            refresh_at: None,
+            push_at: None,
+            game_at: HashMap::new(),
+            issues: BTreeMap::new(),
+            shown: Vec::new(),
+        }
+    }
+
+    pub fn work(&mut self, work: Work) {
+        match work {
+            Work::Job(job) => self.job(job),
+            Work::Event(id, event) => self.event(id, &event),
+            Work::Done(id, reply) => self.done(id, reply),
+        }
+        self.tick(Instant::now());
+    }
+
+    /// Starts whatever is owed and may run now.
+    pub fn tick(&mut self, now: Instant) {
+        if let Some(engine) = &self.engine {
+            for running in self.calls.iter().filter(|r| r.stop) {
+                engine.cancel(running.id);
+            }
+        }
+        self.watch(now);
+        self.advance(now);
+    }
+
+    /// How soon `tick` is wanted if no work comes before, if it is.
+    pub fn wait(&self) -> Option<Duration> {
+        if self.calls.iter().any(|r| r.stop) {
+            return Some(STOPPING);
+        }
+        let owed = self.refresh_wanted
+            || !self.pending.is_empty()
+            || !self.all.left.is_empty()
+            || (self.held.is_none() && self.watching().is_none());
+        (self.paired && self.online && owed).then_some(BUSY)
+    }
+
+    fn emit(&self, event: RommEvent) {
+        let _ = self.tx.send(event);
+    }
+
+    // Grout is loaded when it is first needed, and so never on a console that is not paired: its
+    // runtime takes over some of the process's signals.
+    fn engine(&mut self) -> Option<Arc<dyn Engine>> {
+        if let Some(opener) = self.opener.take() {
+            let (events, rx) = channel::<(i64, Value)>();
+            let back = self.back.clone();
+            std::thread::spawn(move || {
+                for (id, event) in rx {
+                    if back.send(Work::Event(id, event)).is_err() {
+                        return;
+                    }
+                }
+            });
+            match opener(events) {
+                Ok(engine) => self.engine = Some(engine),
+                Err(e) => eprintln!("omega-zero: romm: {e}"),
+            }
+        }
+        if self.engine.is_none() {
+            self.emit(RommEvent::NoLibrary);
+        }
+        self.engine.clone()
+    }
+
+    /// A call that stays on the card, and so is back at once.
+    fn quick(&mut self, method: &str, args: Value) -> Reply {
+        let engine = self
+            .engine()
+            .ok_or_else(|| GroutError::new("internal", "no library"))?;
+        self.next_id += 1;
+        engine.call(self.next_id, method, &args)
+    }
+
+    fn spawn(&mut self, call: Call, method: &'static str, args: Value) -> bool {
+        let Some(engine) = self.engine() else {
+            return false;
+        };
+        self.next_id += 1;
+        let id = self.next_id;
+        let writes = matches!(&call, Call::Main(main) if main.writes().is_some());
+        let out = writes.then(|| Out::new(&self.out));
+        self.calls.push(Running {
+            id,
+            call,
+            dropped: false,
+            stop: false,
+        });
+        let back = self.back.clone();
+        std::thread::spawn(move || {
+            let reply = engine.call(id, method, &args);
+            drop(out);
+            let _ = back.send(Work::Done(id, reply));
+        });
+        true
+    }
+
+    /// Cancels every call `which` names, now and at each tick. They stay on the books until
+    /// each has returned.
+    fn cancel(&mut self, which: impl Fn(&Call) -> bool) {
+        for running in self.calls.iter_mut().filter(|r| which(&r.call)) {
+            running.dropped = true;
+            running.stop = true;
+        }
+    }
+
+    fn main(&self) -> Option<&Main> {
+        self.calls.iter().find_map(|r| match &r.call {
+            Call::Main(main) => Some(main),
+            _ => None,
+        })
+    }
+
+    fn watching(&self) -> Option<i64> {
+        self.calls
+            .iter()
+            .find(|r| r.call == Call::Watch)
+            .map(|r| r.id)
+    }
+
+    fn job(&mut self, job: RommJob) {
+        match job {
+            RommJob::Start(conf) => self.start(conf),
+            RommJob::Online(up) => self.network(up),
+            RommJob::Pair(conf) => self.pair(conf),
+            RommJob::CancelPair => {
+                self.pair_next = None;
+                self.cancel(|c| matches!(c, Call::PairStart | Call::PairWait));
+            }
+            RommJob::Disconnect => self.disconnect(),
+            RommJob::Hold(game) => self.hold(game),
+            RommJob::Pull(game, ticket) => {
+                self.hold(game.clone());
+                self.pull = Some((game, ticket));
+                self.skipped = false;
+            }
+            RommJob::Skip => self.skip(),
+            RommJob::Push(game) => {
+                self.game_at.remove(&game);
+                self.pending.add(&game);
+            }
+            RommJob::Free => {
+                self.held = None;
+                self.pull = None;
+            }
+            RommJob::Resolve(game, keep) => {
+                self.resolves.push_back((game, keep));
+                if !self.paired || !self.online {
+                    self.refuse_resolves(|_| true);
+                }
+            }
+            RommJob::SyncAll { migrate } => self.sync_all(migrate),
+            RommJob::StopAll => self.stop_all(),
+        }
+    }
+
+    /// Gives up the conflicts waiting to be settled that `which` names. One settled later than
+    /// it was asked for could replace the save of a game opened since.
+    fn refuse_resolves(&mut self, which: impl Fn(&Game) -> bool) {
+        let (refused, kept) = std::mem::take(&mut self.resolves)
+            .into_iter()
+            .partition(|(game, _)| which(game));
+        self.resolves = kept;
+        for (game, _) in refused {
+            self.emit(RommEvent::Resolved { game, ok: false });
+        }
+    }
+
+    fn start(&mut self, conf: RommConf) {
+        if !conf.paired() || !self.set_up(&conf) {
+            return;
+        }
+        if !self.paired {
+            return self.unpair();
+        }
+        self.refresh_wanted = true;
+        self.check_conflicts();
+    }
+
+    /// Points Grout at the server, and finds whether it holds a key to it.
+    fn set_up(&mut self, conf: &RommConf) -> bool {
+        if self.conf.as_ref() == Some(conf) {
+            return true;
+        }
+        let host = json!({
+            "root_uri": conf.origin(),
+            "insecure_skip_verify": conf.self_signed,
+        });
+        if let Err(e) = self.quick("settings.set_host", host) {
+            eprintln!("omega-zero: romm: set host: {e}");
+            return false;
+        }
+        let settings = json!({ "download_art": false, "api_timeout": API_TIMEOUT });
+        if let Err(e) = self.quick("settings.update", settings) {
+            eprintln!("omega-zero: romm: settings: {e}");
+        }
+        let settings = match self.quick("settings.get", json!({})) {
+            Ok(settings) => settings,
+            Err(e) => {
+                eprintln!("omega-zero: romm: settings: {e}");
+                return false;
+            }
+        };
+        let host = &settings["hosts"][0];
+        self.paired = host["has_token"] == true
+            && host["device_id"].as_str().is_some_and(|id| !id.is_empty());
+        self.conf = Some(conf.clone());
+        true
+    }
+
+    fn network(&mut self, up: bool) {
+        if self.online == up {
+            return;
+        }
+        self.online = up;
+        self.server = None;
+        match up {
+            true => {
+                self.watch_at = None;
+                self.refresh_at = None;
+                self.push_at = None;
+            }
+            false => {
+                self.cancel(|c| matches!(c, Call::Watch));
+                self.refuse_resolves(|_| true);
+            }
+        }
+    }
+
+    fn reached(&mut self, up: bool) {
+        if self.server.replace(up) != Some(up) {
+            self.emit(RommEvent::Server(up));
+            if up {
+                self.push_at = None;
+                self.refresh_at = None;
+            }
+        }
+    }
+
+    fn pair(&mut self, conf: RommConf) {
+        if self.leaving {
+            self.pair_next = Some(conf);
+            return;
+        }
+        self.cancel(|c| matches!(c, Call::PairStart | Call::PairWait));
+        let args = json!({ "device_name": device_name() });
+        if !self.set_up(&conf) || !self.spawn(Call::PairStart, "auth.pair_start", args) {
+            self.emit(RommEvent::PairFailed(PairFail::Failed));
+        }
+    }
+
+    fn disconnect(&mut self) {
+        self.leaving = true;
+        self.pair_next = None;
+        self.paired = false;
+        self.cancel(|_| true);
+        self.leave();
+    }
+
+    /// Forgets the key once nothing is using it.
+    fn leave(&mut self) {
+        if !self.leaving || !self.calls.is_empty() {
+            return;
+        }
+        self.leaving = false;
+        if self.engine.is_some() {
+            if let Err(e) = self.quick("auth.logout", json!({})) {
+                eprintln!("omega-zero: romm: logout: {e}");
+            }
+        }
+        self.unpair();
+        if let Some(conf) = self.pair_next.take() {
+            self.pair(conf);
+        }
+    }
+
+    fn unpair(&mut self) {
+        self.cancel(|c| matches!(c, Call::Watch));
+        self.paired = false;
+        self.conf = None;
+        self.server = None;
+        self.refresh_wanted = false;
+        self.unknown.clear();
+        self.scanned.clear();
+        self.issues.clear();
+        self.publish();
+        self.end_all();
+        self.refuse_resolves(|_| true);
+        self.emit(RommEvent::Unpaired);
+    }
+
+    /// A game opens: nothing that could write a save, or keep the card busy, goes on beside it.
+    fn hold(&mut self, game: Game) {
+        self.held = Some(game);
+        self.cancel(|c| matches!(c, Call::Watch));
+    }
+
+    fn skip(&mut self) {
+        self.skipped = true;
+        let held = self.held.clone();
+        self.refuse_resolves(|g| Some(g) == held.as_ref());
+        for running in &mut self.calls {
+            let Call::Main(main) = &running.call else {
+                continue;
+            };
+            if self.held.is_some() && main.writes() == self.held.as_ref() {
+                running.stop = true;
+            }
+        }
+    }
+
+    fn ready(&mut self, game: Game, ticket: u64, mut pulled: Pulled) {
+        // a state an earlier call could not move is still in the way, whatever this one did
+        if pull::settle(&self.root, &game).is_err() {
+            pulled = Pulled::New { settled: false };
+        }
+        if pulled == Pulled::Not(Unsynced::Skipped) {
+            self.unsynced(&game, Trouble::NotPulled);
+        }
+        // one with another pull behind it was chosen since, and goes ahead of that pull
+        if self.held.as_ref() == Some(&game) && self.pull.is_none() {
+            self.refuse_resolves(|g| *g == game);
+        }
+        self.emit(RommEvent::Ready {
+            game,
+            ticket,
+            pulled,
+        });
+    }
+
+    fn sync_all(&mut self, migrate: bool) {
+        let carts = scan(&self.root).unwrap_or_default();
+        let games: VecDeque<Game> = carts
+            .iter()
+            .filter_map(|c| Game::new(c.platform, &c.rom))
+            .filter(|g| g.runtime(&self.root).is_some())
+            .collect();
+        self.all = All {
+            total: games.len(),
+            left: games,
+            migrate,
+        };
+        // a ROM put on the card by hand since the last scan would otherwise be unknown
+        self.refresh_wanted = true;
+        self.refresh_at = None;
+        if !self.paired || self.all.total == 0 {
+            return self.end_all();
+        }
+        self.progress();
+    }
+
+    fn stop_all(&mut self) {
+        self.cancel(|c| matches!(c, Call::Main(Main::Both(..))));
+        self.end_all();
+    }
+
+    fn end_all(&mut self) {
+        let total = self.all.total;
+        self.all = All::default();
+        if total > 0 {
+            self.emit(RommEvent::Progress { done: total, total });
+        }
+    }
+
+    fn progress(&mut self) {
+        let total = self.all.total;
+        if total > 0 {
+            let done = total - self.all.left.len();
+            self.emit(RommEvent::Progress { done, total });
+        }
+    }
+
+    fn watch(&mut self, now: Instant) {
+        let may = self.paired && self.online && self.held.is_none() && due(self.watch_at, now);
+        if may && self.watching().is_none() {
+            self.watch_at = None;
+            self.spawn(Call::Watch, "installs.watch", json!({ "mode": "live" }));
+        }
+    }
+
+    fn advance(&mut self, now: Instant) {
+        let writing = self.main().and_then(Main::writes);
+        // a call from before may still be writing the save of the game that waits
+        if self.pull.as_ref().is_some_and(|(g, _)| writing != Some(g)) {
+            let why = match () {
+                () if !self.paired => Some(Unsynced::Unpaired),
+                () if !self.online => Some(Unsynced::Offline),
+                () if self.skipped => Some(Unsynced::Skipped),
+                () => None,
+            };
+            if let Some(why) = why {
+                if let Some((game, ticket)) = self.pull.take() {
+                    self.ready(game, ticket, Pulled::Not(why));
+                }
+            }
+        }
+        while self.paired && self.online && self.main().is_none() {
+            let Some(main) = self.choose(now) else {
+                return;
+            };
+            self.begin(main);
+        }
+    }
+
+    fn choose(&mut self, now: Instant) -> Option<Main> {
+        if let Some((game, keep)) = self.resolves.pop_front() {
+            return Some(Main::Resolve(game, keep));
+        }
+        if let Some((game, ticket)) = self.pull.take() {
+            return Some(Main::Pull(game, ticket));
+        }
+        if due(self.push_at, now) {
+            let push =
+                self.pending.all().into_iter().find(|(g, _)| {
+                    !self.unknown.contains(g) && due(self.game_at.get(g).copied(), now)
+                });
+            if let Some((game, asking)) = push {
+                return Some(Main::Push(game, asking));
+            }
+        }
+        if self.held.is_some() {
+            return None;
+        }
+        if self.refresh_wanted && due(self.refresh_at, now) {
+            return Some(Main::Refresh);
+        }
+        if !self.refresh_wanted && due(self.push_at, now) {
+            let game = self.all.left.pop_front()?;
+            return Some(Main::Both(game, self.all.migrate));
+        }
+        None
+    }
+
+    /// Starts `main`, or answers for it at once when it cannot be.
+    fn begin(&mut self, main: Main) {
+        let (method, mut args, game) = match &main {
+            Main::Refresh => {
+                self.refresh_wanted = false;
+                self.scanned = std::mem::take(&mut self.unknown);
+                let args = json!({ "full": false, "scan": true });
+                if !self.spawn(Call::Main(main), "library.refresh", args) {
+                    self.paired = false;
+                }
+                return;
+            }
+            Main::Pull(g, _) => ("sync.run", json!({ "phase": "pre", "source": "launch" }), g),
+            Main::Push(g, _) => (
+                "sync.run",
+                json!({ "phase": "post", "source": "launch" }),
+                g,
+            ),
+            Main::Both(g, migrate) => (
+                "sync.run",
+                json!({ "phase": "all", "source": "ui", "migrate": migrate }),
+                g,
+            ),
+            Main::Resolve(g, keep) => {
+                let choice = match keep {
+                    Keep::Card => "keep_local",
+                    Keep::Romm => "keep_server",
+                };
+                (
+                    "sync.resolve",
+                    json!({ "choice": choice, "source": "ui" }),
+                    g,
+                )
+            }
+        };
+        let game = game.clone();
+        let Some(runtime) = game.runtime(&self.root) else {
+            return self.settled(main, Outcome::Not(Unsynced::Unsupported), None);
+        };
+        let native = runtime.get("emulator").is_none();
+        let ready = pull::name_sav(&self.root, &game, native).and_then(|()| match main.writes() {
+            Some(game) => pull::begin(&self.root, game),
+            None => Ok(()),
+        });
+        if let Err(e) = ready {
+            eprintln!("omega-zero: romm: {}: {e}", game.key());
+            return self.settled(main, Outcome::Not(Unsynced::Failed), None);
+        }
+        let rom = game.rom(&self.root).to_string_lossy().into_owned();
+        args["games"] = json!({ rom.clone(): runtime });
+        args["rom_path"] = json!(rom);
+        if !self.spawn(Call::Main(main.clone()), method, args) {
+            self.paired = false;
+            self.settled(main, Outcome::Not(Unsynced::Unpaired), None);
+        }
+    }
+
+    fn done(&mut self, id: i64, reply: Reply) {
+        let Some(at) = self.calls.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let Running { call, dropped, .. } = self.calls.remove(at);
+        match call {
+            Call::Main(main) => self.main_done(main, reply, dropped),
+            _ if dropped => {}
+            Call::PairStart => self.pair_started(reply),
+            Call::PairWait => self.pair_waited(reply),
+            Call::Watch => self.watch_ended(reply),
+        }
+        self.leave();
+    }
+
+    fn main_done(&mut self, main: Main, reply: Reply, dropped: bool) {
+        let what = match &main {
+            Main::Refresh => return self.refreshed(reply, dropped),
+            Main::Pull(..) => "pull",
+            Main::Push(..) => "push",
+            Main::Resolve(..) => "resolve",
+            Main::Both(..) => "sync",
+        };
+        if let Main::Pull(game, _)
+        | Main::Push(game, _)
+        | Main::Resolve(game, _)
+        | Main::Both(game, _) = &main
+        {
+            log_report(what, game, &reply);
+        }
+        // whatever the call says came of it, the save on the card is what counts
+        let replaced = main
+            .writes()
+            .and_then(|game| match pull::settle(&self.root, game) {
+                Ok(changed) => changed.then_some(true),
+                Err(e) => {
+                    eprintln!("omega-zero: romm: could not move a resume state aside: {e}");
+                    Some(false)
+                }
+            });
+        let mut outcome = outcome_of(&reply);
+        if let (Outcome::Fine, Ok(report)) = (&outcome, &reply) {
+            if self.elsewhere(&main, report) {
+                outcome = Outcome::Not(Unsynced::Failed);
+            }
+        }
+        match &outcome {
+            Outcome::Unreachable => self.reached(false),
+            Outcome::Busy | Outcome::Not(Unsynced::Skipped) => {}
+            _ => self.reached(true),
+        }
+        let lost = matches!(outcome, Outcome::Unauthorized);
+        self.settled(main, outcome, replaced);
+        if lost && !dropped {
+            self.unpair();
+        }
+    }
+
+    /// Grout read a save kept as the core writes it under another name than omega-zero's, as it
+    /// does when another file in the folder makes it think saves are named that way there.
+    fn elsewhere(&self, main: &Main, report: &Value) -> bool {
+        let game = match main {
+            Main::Refresh => return false,
+            Main::Pull(g, _) | Main::Push(g, _) | Main::Resolve(g, _) | Main::Both(g, _) => g,
+        };
+        let line = &report["lines"][0];
+        let path = Path::new(line["save_path"].as_str().unwrap_or(""));
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let wrong = line["format"] == "native"
+            && !name.eq_ignore_ascii_case(&format!("{}.sav", game.stem()));
+        if wrong {
+            eprintln!(
+                "omega-zero: romm: Grout looked for {}'s save as {name}",
+                game.key()
+            );
+        }
+        wrong
+    }
+
+    /// Books what came of `main`, and tells whoever waits for it. `replaced` is there when the
+    /// save on the card changed, and says whether the resume state is out of its way.
+    fn settled(&mut self, main: Main, outcome: Outcome, replaced: Option<bool>) {
+        let now = Instant::now();
+        let game = match &main {
+            Main::Refresh => return,
+            Main::Pull(g, _) | Main::Push(g, _) | Main::Resolve(g, _) | Main::Both(g, _) => {
+                g.clone()
+            }
+        };
+        let unknown = matches!(outcome, Outcome::Not(Unsynced::NotInRomm));
+        // the card was scanned just before every game on it is synced
+        let scanned = self.scanned.contains(&game) || matches!(main, Main::Both(..));
+        let scan_first = unknown && !scanned;
+        if scan_first {
+            self.unknown.insert(game.clone());
+            self.refresh_wanted = true;
+        }
+        match &outcome {
+            Outcome::Fine => self.issue(&game, None),
+            Outcome::Not(Unsynced::NotInRomm) if !scan_first => {
+                self.issue(&game, Some(Trouble::NotInRomm));
+                // it may be added to RomM later on
+                self.scanned.remove(&game);
+            }
+            Outcome::Not(Unsynced::OldSave) => self.issue(&game, Some(Trouble::OldSave)),
+            _ => {}
+        }
+        // a choice that failed may leave the conflict as it was, or find it gone
+        if matches!(outcome, Outcome::Fine | Outcome::Conflict(_))
+            || matches!(main, Main::Resolve(..))
+        {
+            self.check_conflicts();
+        }
+        if matches!(outcome, Outcome::Not(Unsynced::Failed)) {
+            self.unsynced(&game, Trouble::SyncFailed);
+        }
+        match main {
+            Main::Refresh => {}
+            Main::Pull(game, ticket) => {
+                let pulled = match (outcome, replaced) {
+                    (_, Some(settled)) => Pulled::New { settled },
+                    (Outcome::Fine, _) => Pulled::Same,
+                    (Outcome::Conflict(why), _) => Pulled::Conflict(why),
+                    _ if self.skipped => Pulled::Not(Unsynced::Skipped),
+                    (Outcome::Not(why), _) => Pulled::Not(why),
+                    (Outcome::Unreachable, _) => Pulled::Not(Unsynced::Offline),
+                    (Outcome::Busy, _) => Pulled::Not(Unsynced::Failed),
+                    (Outcome::Unauthorized, _) => Pulled::Not(Unsynced::Unpaired),
+                };
+                self.ready(game, ticket, pulled);
+            }
+            Main::Push(game, asking) => match outcome {
+                Outcome::Fine | Outcome::Conflict(_) => self.pending.sent(&game, asking),
+                Outcome::Not(Unsynced::NotInRomm) if scan_first => {}
+                // nothing more to be done for these by asking again
+                Outcome::Not(Unsynced::NotInRomm | Unsynced::OldSave | Unsynced::Unsupported) => {
+                    self.pending.sent(&game, asking);
+                }
+                Outcome::Not(_) => {
+                    self.game_at.insert(game, now + BACK_OFF);
+                }
+                Outcome::Unreachable => self.push_at = Some(now + RETRY),
+                Outcome::Busy => self.push_at = Some(now + BUSY),
+                Outcome::Unauthorized => {}
+            },
+            Main::Resolve(game, _) => {
+                let ok = matches!(outcome, Outcome::Fine);
+                self.emit(RommEvent::Resolved { game, ok });
+            }
+            Main::Both(game, _) => {
+                let again = match outcome {
+                    Outcome::Unreachable => Some(RETRY),
+                    Outcome::Busy => Some(BUSY),
+                    _ => None,
+                };
+                if self.all.total == 0 {
+                    return;
+                }
+                match again {
+                    // cancelled for a game that opens: its turn comes again after it
+                    _ if matches!(outcome, Outcome::Not(Unsynced::Skipped)) => {
+                        self.all.left.push_front(game);
+                    }
+                    Some(wait) => {
+                        self.push_at = Some(now + wait);
+                        self.all.left.push_front(game);
+                    }
+                    None if self.all.left.is_empty() => self.end_all(),
+                    None => self.progress(),
+                }
+            }
+        }
+    }
+
+    fn refreshed(&mut self, reply: Reply, dropped: bool) {
+        let now = Instant::now();
+        match reply {
+            Ok(done) => {
+                eprintln!(
+                    "omega-zero: romm: refresh: {} games, {} matched on the card",
+                    done["refresh"]["games"], done["scan"]["matched"]
+                );
+                self.reached(true);
+                self.server_issue("refresh", None);
+                if self.paired && self.map_platforms() {
+                    self.unknown.extend(std::mem::take(&mut self.scanned));
+                    self.refresh_wanted = true;
+                }
+                self.check_conflicts();
+            }
+            Err(e) => {
+                self.unknown.extend(std::mem::take(&mut self.scanned));
+                if dropped || !self.paired {
+                    return;
+                }
+                eprintln!("omega-zero: romm: refresh: {e}");
+                self.refresh_wanted = true;
+                match e.code.as_str() {
+                    "unauthorized" | "not_configured" => self.unpair(),
+                    "busy" => self.refresh_at = Some(now + BUSY),
+                    "server_unreachable" | "rate_limited" => {
+                        self.reached(false);
+                        self.refresh_at = Some(now + RETRY);
+                    }
+                    _ => {
+                        self.refresh_at = Some(now + BACK_OFF);
+                        self.server_issue("refresh", Some(Trouble::RefreshFailed));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Turns on the systems omega-zero plays, under the folder names the server gives them, and
+    /// says whether any was off: its games are fetched by the next refresh only.
+    fn map_platforms(&mut self) -> bool {
+        let platforms = match self.quick("library.platforms", json!({ "all": true })) {
+            Ok(platforms) => platforms,
+            Err(e) => {
+                eprintln!("omega-zero: romm: platforms: {e}");
+                return false;
+            }
+        };
+        let mut mapped = false;
+        for platform in platforms.as_array().into_iter().flatten() {
+            let slug = platform["slug"].as_str().unwrap_or("");
+            if platform["enabled"] == true || !SLUGS.contains(&slug) {
+                continue;
+            }
+            let mapping = json!({
+                "fs_slug": platform["fs_slug"],
+                "slug": slug,
+                "relative_path": "",
+                "enabled": true,
+            });
+            match self.quick("settings.set_directory_mapping", mapping) {
+                Ok(_) => mapped = true,
+                Err(e) => {
+                    eprintln!("omega-zero: romm: mapping {slug}: {e}");
+                    if e.is("busy") {
+                        self.refresh_at = Some(Instant::now() + BUSY);
+                        mapped = true;
+                    }
+                }
+            }
+        }
+        mapped
+    }
+
+    fn pair_started(&mut self, reply: Reply) {
+        match reply {
+            Ok(started) => {
+                self.emit(RommEvent::PairShow {
+                    url: started["verification_url"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string(),
+                    code: started["user_code"].as_str().unwrap_or("").to_string(),
+                });
+                self.spawn(Call::PairWait, "auth.pair_wait", json!({}));
+            }
+            Err(e) => {
+                eprintln!("omega-zero: romm: pair: {e}");
+                self.emit(RommEvent::PairFailed(pair_fail(&e)));
+            }
+        }
+    }
+
+    fn pair_waited(&mut self, reply: Reply) {
+        let failed = match reply {
+            Ok(waited) => match waited["outcome"].as_str() {
+                Some("approved") => {
+                    self.paired = true;
+                    self.refresh_wanted = true;
+                    let device_id = waited["device_id"].as_str().unwrap_or("").to_string();
+                    // the same server the app will ask to start on, with the name it was given
+                    if let Some(conf) = &mut self.conf {
+                        conf.device_id = Some(device_id.clone());
+                    }
+                    return self.emit(RommEvent::Paired { device_id });
+                }
+                Some("denied") => PairFail::Denied,
+                _ => PairFail::Expired,
+            },
+            Err(e) => {
+                eprintln!("omega-zero: romm: pair: {e}");
+                pair_fail(&e)
+            }
+        };
+        self.emit(RommEvent::PairFailed(failed));
+    }
+
+    fn watch_ended(&mut self, reply: Reply) {
+        let now = Instant::now();
+        let Err(e) = reply else {
+            self.watch_at = Some(now + RETRY);
+            return;
+        };
+        eprintln!("omega-zero: romm: installs: {e}");
+        let refused = match e.code.as_str() {
+            "unauthorized" | "not_configured" => return self.unpair(),
+            "installs_disabled" => Trouble::InstallsOff,
+            "forbidden" => Trouble::NoPermission,
+            "cancelled" | "busy" => {
+                self.watch_at = Some(now + BUSY);
+                return;
+            }
+            _ => {
+                self.watch_at = Some(now + RETRY);
+                return;
+            }
+        };
+        self.watch_at = Some(now + BACK_OFF);
+        self.server_issue("installs", Some(refused));
+    }
+
+    fn event(&mut self, id: i64, event: &Value) {
+        if self.watching() != Some(id) {
+            return;
+        }
+        match event["type"].as_str() {
+            Some("installs_online") => {
+                let up = event["online"] == true;
+                self.reached(up);
+                if up {
+                    self.server_issue("installs", None);
+                }
+            }
+            Some("install") => self.install(event),
+            _ => {}
+        }
+    }
+
+    fn install(&mut self, event: &Value) {
+        let name = event["name"].as_str().unwrap_or("?");
+        let key = format!("install:{name}");
+        match event["state"].as_str() {
+            Some("done" | "already_installed") => self.set_issue(key, None),
+            Some("failed") => {
+                let why = event["reason"].as_str().unwrap_or("");
+                eprintln!("omega-zero: romm: {name} did not install: {why}");
+                let issue = Issue {
+                    name: name.to_string(),
+                    game: None,
+                    trouble: Trouble::InstallFailed,
+                };
+                return self.set_issue(key, Some(issue));
+            }
+            _ => return,
+        }
+        let Some(rom) = event["launch_path"].as_str() else {
+            return;
+        };
+        match Game::at(&self.root, Path::new(rom)) {
+            Some(game) => self.emit(RommEvent::Installed {
+                platform: game.platform(),
+                stem: game.stem().to_string(),
+            }),
+            None => eprintln!("omega-zero: romm: {rom} is on no shelf"),
+        }
+    }
+
+    /// Takes up the conflicts Grout has on its books, which outlive a boot.
+    fn check_conflicts(&mut self) {
+        let open = match self.quick("sync.conflicts", json!({})) {
+            Ok(open) => open,
+            Err(e) => return eprintln!("omega-zero: romm: conflicts: {e}"),
+        };
+        self.issues
+            .retain(|_, i| !matches!(i.trouble, Trouble::Conflict(_)));
+        for conflict in open.as_array().into_iter().flatten() {
+            let rom = conflict["rom_path"].as_str().unwrap_or("");
+            let Some(game) = Game::at(&self.root, Path::new(rom)) else {
+                continue;
+            };
+            let why = conflict["reason"].as_str().unwrap_or("").to_string();
+            self.issues.insert(
+                game.key(),
+                Issue {
+                    name: game.stem().to_string(),
+                    game: Some(game),
+                    trouble: Trouble::Conflict(why),
+                },
+            );
+        }
+        self.publish();
+    }
+
+    /// Notes that `game` did not sync, but for one whose conflict still stands: that is why, and
+    /// what the player can do something about.
+    fn unsynced(&mut self, game: &Game, trouble: Trouble) {
+        let known = self.issues.get(&game.key());
+        if !known.is_some_and(|i| matches!(i.trouble, Trouble::Conflict(_))) {
+            self.issue(game, Some(trouble));
+        }
+    }
+
+    fn issue(&mut self, game: &Game, trouble: Option<Trouble>) {
+        let issue = trouble.map(|trouble| Issue {
+            name: game.stem().to_string(),
+            game: Some(game.clone()),
+            trouble,
+        });
+        self.set_issue(game.key(), issue);
+    }
+
+    fn server_issue(&mut self, key: &str, trouble: Option<Trouble>) {
+        let issue = trouble.map(|trouble| Issue {
+            name: String::new(),
+            game: None,
+            trouble,
+        });
+        self.set_issue(key.to_string(), issue);
+    }
+
+    fn set_issue(&mut self, key: String, issue: Option<Issue>) {
+        match issue {
+            Some(issue) => self.issues.insert(key, issue),
+            None => self.issues.remove(&key),
+        };
+        self.publish();
+    }
+
+    fn publish(&mut self) {
+        let now: Vec<Issue> = self.issues.values().cloned().collect();
+        if now != self.shown {
+            self.shown.clone_from(&now);
+            self.emit(RommEvent::Issues(now));
+        }
+    }
+}
+
+struct Worker {
+    pending: Arc<Pending>,
+    jobs: Sender<Work>,
+    news: Receiver<RommEvent>,
+    /// The `Pull` not answered yet.
+    asked: Option<(Game, u64)>,
+    /// How many calls that may write a save are under way.
+    out: Arc<AtomicUsize>,
+}
+
+impl RommJobs for Worker {
+    fn ask(&mut self, job: RommJob) {
+        // on the card before this returns: the player may be about to switch the console off
+        if let RommJob::Push(game) = &job {
+            self.pending.add(game);
+        }
+        if let RommJob::Pull(game, ticket) = &job {
+            self.asked = Some((game.clone(), *ticket));
+        }
+        let _ = self.jobs.send(Work::Job(job));
+    }
+
+    fn news(&mut self) -> Vec<RommEvent> {
+        let mut news = Vec::new();
+        loop {
+            match self.news.try_recv() {
+                Ok(event) => {
+                    if let (RommEvent::Ready { ticket, .. }, Some((_, asked))) =
+                        (&event, &self.asked)
+                    {
+                        if ticket == asked {
+                            self.asked = None;
+                        }
+                    }
+                    news.push(event);
+                }
+                Err(TryRecvError::Empty) => return news,
+                // the worker fell over: no game must wait for it, but for a call it left behind
+                Err(TryRecvError::Disconnected) => {
+                    if self.out.load(Ordering::SeqCst) > 0 {
+                        return news;
+                    }
+                    if let Some((game, ticket)) = self.asked.take() {
+                        news.push(RommEvent::Ready {
+                            game,
+                            ticket,
+                            pulled: Pulled::Not(Unsynced::Failed),
+                        });
+                    }
+                    return news;
+                }
+            }
+        }
+    }
+}
+
+pub fn spawn(root: PathBuf, opener: Opener) -> Box<dyn RommJobs> {
+    let (jobs, rx) = channel::<Work>();
+    let (tx, news) = channel::<RommEvent>();
+    let pending = Arc::new(Pending::load(&root));
+    let mut runner = Runner::new(root, pending.clone(), opener, jobs.clone(), tx);
+    let out = runner.out.clone();
+    std::thread::spawn(move || loop {
+        let work = match runner.wait() {
+            Some(wait) => rx.recv_timeout(wait),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match work {
+            Ok(work) => runner.work(work),
+            Err(RecvTimeoutError::Timeout) => runner.tick(Instant::now()),
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    });
+    Box::new(Worker {
+        pending,
+        jobs,
+        news,
+        asked: None,
+        out,
+    })
+}
+
+pub fn romm_jobs(root: &Path) -> Box<dyn RommJobs> {
+    let card = root.to_path_buf();
+    let opener: Opener = Box::new(move |events| {
+        super::grout::open(&card, events).map(|lib| Arc::new(lib) as Arc<dyn Engine>)
+    });
+    spawn(root.to_path_buf(), opener)
+}
+
+fn pair_fail(e: &GroutError) -> PairFail {
+    match e.code.as_str() {
+        "server_too_old" => PairFail::TooOld,
+        "server_unreachable" => PairFail::Offline,
+        "unauthorized" | "forbidden" => PairFail::Denied,
+        _ => PairFail::Failed,
+    }
+}

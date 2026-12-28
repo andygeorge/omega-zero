@@ -38,6 +38,8 @@ use crate::link_start::{link_port, LinkFail, LinkProgress, LinkStarter, LinkStep
 use crate::nav::{even, offsets, Dir, End, Offsets, Slide, SLIDE_MS};
 use crate::opening::Opening;
 use crate::persist::{self, Snapshot};
+use crate::romm::{pull, romm_jobs, Game, RommConf, RommJobs, Saves};
+use crate::romm_screen::{Page, RommScreen};
 use crate::screens::bar::BarFaces;
 use crate::screens::clock::clock_screen;
 use crate::screens::info::InfoScreen;
@@ -84,6 +86,9 @@ const PLAY_HOLD_MS: Millis = 500;
 /// power off: its slide in, and a few frames at rest, so the frame left on the panel while the
 /// platform takes the handheld down is the still one.
 const SHUTDOWN_SHOW_MS: Millis = SLIDE_MS + 120;
+
+/// How long A does nothing once a game that was opening asks which save to keep.
+pub const ASKED_MS: Millis = 700;
 
 /// How long the shelf's pill takes to rise into place with a new system or letter.
 const PILL_IN_MS: Millis = 220;
@@ -254,6 +259,8 @@ pub enum Phase {
     /// The panel Y opened on one of Network's rows: Wi-Fi, network time or SSH.
     Info(InfoScreen),
     Labels(LabelsScreen),
+    /// The save sync with RomM, opened with X in Settings.
+    Romm(RommScreen),
     Background(BackgroundScreen),
     Doze {
         cart: Option<String>,
@@ -377,7 +384,14 @@ pub struct App {
     /// The Bluetooth modal's faces, laid out as Network's.
     pub(crate) bluetooth_faces: Option<omega_ui::network::NetworkFaces>,
     pub(crate) labels: Labels,
+    /// The saves kept in step with RomM.
+    pub(crate) romm: Saves,
     pub(crate) labels_panel: Option<Lone>,
+    pub(crate) romm_panel: Option<Lone>,
+    /// When a game that was opening last asked which save to keep.
+    asked_at: Millis,
+    /// Games RomM sent, to go on the shelf once their faces are drawn.
+    new_carts: Vec<Cart>,
     /// Carts whose labels arrived and whose faces are still drawn without them.
     pub(crate) stale_faces: Vec<(Platform, String)>,
     pub(crate) background_panel: Option<Lone>,
@@ -431,7 +445,11 @@ impl App {
             bluetooth: Bluetooth::new(bluetooth_jobs()),
             bluetooth_faces: None,
             labels: Labels::new(Box::new(NoKey::default()), None),
+            romm: Saves::none(),
             labels_panel: None,
+            romm_panel: None,
+            asked_at: 0,
+            new_carts: Vec::new(),
             stale_faces: Vec::new(),
             background_panel: None,
             backdrop_face: None,
@@ -524,6 +542,11 @@ impl App {
     }
 
     pub fn boot(root: &Path) -> Self {
+        App::boot_with_romm(root, romm_jobs)
+    }
+
+    /// Boots with `jobs` to do the talking to RomM, asked for only when paired with one.
+    pub fn boot_with_romm(root: &Path, jobs: impl FnOnce(&Path) -> Box<dyn RommJobs>) -> Self {
         crate::root::ensure(root);
         omega_ui::set_theme(Theme::read(root));
         let mut app = App::new(scan(root).unwrap_or_default());
@@ -534,6 +557,11 @@ impl App {
         app.ssh.start(app.state.ssh, Some(root));
         app.bluetooth.start(app.state.bluetooth);
         app.labels = Labels::new(label_jobs(root), Account::load(root));
+        let romm = RommConf::load(root);
+        app.romm = match romm.paired() {
+            true => Saves::new(romm, jobs(root)),
+            false => Saves::unpaired(romm),
+        };
         if let Some(fell) = persist::take_starting(root) {
             eprintln!("omega-zero: {fell} took omega-zero down as it started; it is not resumed");
             app.hold_resume = true;
@@ -548,6 +576,15 @@ impl App {
     }
 
     pub(crate) fn start(&mut self) {
+        // the game in the slot when the console went off, whose last save may not have gone out
+        let last = self.state.cart.clone().and_then(|stem| {
+            let (at, i) = self.seat_of(&stem, self.state.cart_platform)?;
+            let cart = &self.shelves[at].1.carts[i];
+            Game::new(cart.platform, &cart.rom)
+        });
+        if let Some(game) = last {
+            self.romm.push(game);
+        }
         // the game whose start took omega-zero down is the one left on the shelf; a notice
         // naming a game not on the shelf would be wrong to say it was left there
         let fell = self
@@ -578,10 +615,14 @@ impl App {
             Some((at, i)) => {
                 self.shelf_at = at;
                 self.shelf_mut().select(i);
-                self.insert(false);
+                self.seat_selected(false);
                 if let Phase::Inserting { resumed, t, .. } = &mut self.phase {
                     *resumed = true;
                     *t = INSERT_S;
+                }
+                // it opens where it was left, long before there is a network to ask over
+                if let Some(game) = self.seated_game() {
+                    self.romm.hold(game);
                 }
             }
             None => {
@@ -590,6 +631,7 @@ impl App {
                 self.name_pending = true;
             }
         }
+        self.romm.start();
     }
 
     pub(crate) fn shelf(&self) -> &Shelf {
@@ -799,6 +841,12 @@ impl App {
             _ => return None,
         };
         self.shelf().carts.iter().find(|c| c.stem == *stem)
+    }
+
+    /// The cart in the slot, as the save sync names it.
+    fn seated_game(&self) -> Option<Game> {
+        self.seated_cart()
+            .and_then(|c| Game::new(c.platform, &c.rom))
     }
 
     pub fn single_cart(&self) -> bool {
@@ -1065,6 +1113,7 @@ impl App {
 
     pub fn restart(&mut self) {
         self.settle_saves();
+        self.settle_start();
         if let Some(power) = &mut self.power {
             power.restart();
         }
@@ -1155,8 +1204,16 @@ impl App {
         self.battery
     }
 
+    /// The console goes off by choice: a core that had only just opened did not take it down.
+    fn settle_start(&self) {
+        if let Some(root) = &self.root {
+            persist::clear_starting(root);
+        }
+    }
+
     pub fn poweroff(&mut self) {
         self.settle_saves();
+        self.settle_start();
         if let Some(power) = &mut self.power {
             power.poweroff();
         }
@@ -1199,6 +1256,9 @@ impl App {
         }
         let clock = matches!(self.phase, Phase::SetClock { .. });
         if !clock && self.adjust(action) {
+            return;
+        }
+        if action == Action::GbaDown(Btn::A) && self.just_asked() {
             return;
         }
         // A press during a slide ends it, then acts on the screen it arrived at. A release
@@ -1277,6 +1337,7 @@ impl App {
             Phase::Bluetooth(_) => self.bluetooth_input(action),
             Phase::Info(_) => self.info_input(action),
             Phase::Labels(_) => self.labels_input(action),
+            Phase::Romm(_) => self.romm_input(action),
             Phase::Background(_) => self.background_input(action),
             _ => {}
         }
@@ -1356,9 +1417,13 @@ impl App {
         match self.phase {
             Phase::Network(_) | Phase::Info(_) => Watch::Networks,
             Phase::Settings { .. } => Watch::Status,
-            Phase::Shelf | Phase::Inserting { .. } | Phase::Ejecting { .. } | Phase::Labels(_) => {
-                Watch::Glance
-            }
+            Phase::Shelf
+            | Phase::Inserting { .. }
+            | Phase::Ejecting { .. }
+            | Phase::Labels(_)
+            | Phase::Romm(_) => Watch::Glance,
+            // a save goes out, and a game's comes in, only once Wi-Fi is known to be joined
+            _ if self.romm.paired() && !self.link_in_hand() => Watch::Glance,
             _ => Watch::Idle,
         }
     }
@@ -1442,6 +1507,163 @@ impl App {
 
     pub fn labels(&self) -> &Labels {
         &self.labels
+    }
+
+    pub fn set_romm_jobs(&mut self, jobs: Box<dyn RommJobs>) {
+        let conf = self.root.as_deref().map(RommConf::load);
+        self.romm = Saves::new(conf.unwrap_or_default(), jobs);
+        self.romm.start();
+    }
+
+    pub fn romm(&self) -> &Saves {
+        &self.romm
+    }
+
+    /// The core must not open yet: the save of the game going in may still be replaced.
+    pub(crate) fn awaits_save(&self) -> bool {
+        matches!(self.phase, Phase::Inserting { .. }) && self.romm.waiting()
+    }
+
+    /// The game going in has a save newer than its resume state, which could not be moved out
+    /// of the way. Asked just before its core opens.
+    pub fn resume_outdated(&mut self) -> bool {
+        if !matches!(self.phase, Phase::Inserting { .. }) {
+            return false;
+        }
+        let told = self.romm.take_old_state();
+        let (Some(root), Some(game)) = (&self.root, self.seated_game()) else {
+            return told;
+        };
+        match pull::settle(root, &game) {
+            Ok(_) => told,
+            Err(e) => {
+                eprintln!(
+                    "omega-zero: romm: {} opens without its resume state: {e}",
+                    game.key()
+                );
+                true
+            }
+        }
+    }
+
+    /// The radio is a link's, or soon will be, and Wi-Fi has no network.
+    fn link_in_hand(&self) -> bool {
+        self.link_active()
+            || self.starting.is_some()
+            || self.reload.is_some()
+            || self.game_menu.is_some()
+    }
+
+    fn sync_romm(&mut self) {
+        let open = match &self.phase {
+            Phase::Inserting { .. }
+            | Phase::Playing { .. }
+            | Phase::Polaroids { .. }
+            | Phase::Ejecting { .. } => true,
+            Phase::Doze { cart } => cart.is_some(),
+            _ => false,
+        };
+        let online = self.online() && !self.link_in_hand();
+        let now = self.now();
+        if self.romm.tick(self.root.as_deref(), online, open, now) {
+            self.on_core_failed();
+        }
+        if let Some(game) = self.romm.take_conflict() {
+            self.ask_which_save(game);
+        }
+        if let Phase::Romm(screen) = &mut self.phase {
+            screen.tick(&self.romm);
+        }
+        self.take_installed();
+    }
+
+    /// The game going in stops for the player to choose which of its two saves to keep.
+    fn ask_which_save(&mut self, game: Game) {
+        let Phase::Inserting { clean, .. } = self.phase else {
+            return;
+        };
+        self.asked_at = self.now();
+        // the cart is back on its shelf, which slides away
+        self.phase = Phase::Romm(RommScreen::asking(game, clean));
+        self.slide_from(Phase::Shelf, Dir::Deeper);
+    }
+
+    /// Whether the player was asked which save to keep too short a time ago to have read it: a
+    /// press this soon was meant for the game.
+    fn just_asked(&self) -> bool {
+        matches!(&self.phase, Phase::Romm(RommScreen { page: Page::Choose(c), .. }) if c.opens.is_some())
+            && self.now().saturating_sub(self.asked_at) < ASKED_MS
+    }
+
+    /// Opens the game the shelf is on once its conflict was looked at; `as_is` with the save on
+    /// the card, the conflict left for later.
+    pub(crate) fn open_after_conflict(&mut self, clean: bool, as_is: bool) {
+        let shelf = self.shelf();
+        let game = shelf
+            .carts
+            .get(shelf.index)
+            .and_then(|c| Game::new(c.platform, &c.rom));
+        if let Some(game) = game.filter(|_| as_is) {
+            self.romm.open_as_is(game);
+        }
+        self.insert(clean);
+    }
+
+    /// Finds the games RomM has sent on the card, once nothing is in the slot.
+    fn take_installed(&mut self) {
+        if !self.on_shelf() && !matches!(self.phase, Phase::Romm(_) | Phase::Settings { .. }) {
+            return;
+        }
+        let sent = self.romm.take_installed();
+        if sent.is_empty() {
+            return;
+        }
+        let Some(root) = &self.root else {
+            return;
+        };
+        let found = scan(root).unwrap_or_default();
+        let new = found.into_iter().filter(|c| {
+            sent.iter()
+                .any(|(p, stem)| *p == c.platform && *stem == c.stem)
+                && !self
+                    .carts()
+                    .chain(&self.new_carts)
+                    .any(|had| had.platform == c.platform && had.stem == c.stem)
+        });
+        let new: Vec<Cart> = new.collect();
+        self.new_carts.extend(new);
+    }
+
+    pub fn take_new_carts(&mut self) -> Vec<Cart> {
+        match self.on_shelf() || matches!(self.phase, Phase::Romm(_) | Phase::Settings { .. }) {
+            true => std::mem::take(&mut self.new_carts),
+            false => Vec::new(),
+        }
+    }
+
+    /// Puts `cart`, drawn on `face`, in its place on its system's shelf. The shelf stays on the
+    /// cart it was on.
+    pub fn add_cart(&mut self, cart: Cart, face: TexId) {
+        let empty = self.carts().next().is_none();
+        let Some(at) = self.shelves.iter().position(|(p, _)| *p == cart.platform) else {
+            return;
+        };
+        self.shelves[at].1.add(cart, face);
+        if empty {
+            self.shelf_at = at;
+            self.name_pending = true;
+        }
+    }
+
+    /// Notes the save of the game open as one to send, as the console goes off.
+    fn push_open(&mut self) {
+        if self.seated().is_none() || !self.romm.paired() {
+            return;
+        }
+        self.settle_saves();
+        if let Some(game) = self.seated_game() {
+            self.romm.push(game);
+        }
     }
 
     pub fn set_wifi_jobs(&mut self, jobs: Box<dyn WifiJobs>) {
@@ -1763,6 +1985,7 @@ impl App {
         self.ssh.tick(now, self.state.ssh);
         self.labels.tick();
         self.take_labels();
+        self.sync_romm();
         self.play_hold();
         if self.doze_expired() {
             self.on_doze_timeout();
@@ -2025,7 +2248,8 @@ impl App {
             // the modal and its panels stand over the backdrop, with nothing between
             Phase::Network(screen) if screen.typing.is_none() => self.draw_network(out),
             // the keyboard's modal stands on the backdrop itself
-            Phase::Network(_) | Phase::Labels(_) => {
+            Phase::Romm(_) if typing_of(phase).is_none() => self.draw_romm(out),
+            Phase::Network(_) | Phase::Labels(_) | Phase::Romm(_) => {
                 if let Some(t) = typing_of(phase) {
                     self.draw_keyboard(&t, out);
                 }
@@ -2353,6 +2577,22 @@ impl App {
     }
 
     fn insert(&mut self, clean: bool) {
+        self.seat_selected(clean);
+        let going_in = matches!(self.phase, Phase::Inserting { .. });
+        let Some(game) = self.seated_game().filter(|_| going_in) else {
+            return;
+        };
+        if self.romm.live() {
+            // nothing of the last game may be written while this one waits for its save
+            self.settle_saves();
+            self.snapshot = None;
+        }
+        let now = self.now();
+        self.romm.pull(game, now);
+    }
+
+    /// Puts the cart the shelf is on in the slot.
+    fn seat_selected(&mut self, clean: bool) {
         // no game starts under the start notice
         if !self.on_shelf() || self.start_notice_shown() {
             return;
@@ -2398,16 +2638,25 @@ impl App {
     }
 
     fn eject(&mut self) {
-        if self.single_cart() {
+        // RomM sends games only while none is open, so a paired console's one game comes out
+        if self.single_cart() && !self.romm.paired() {
             return self.refuse();
         }
+        self.romm.closing();
+        let game = self.seated_game();
         let cart = match &mut self.phase {
             Phase::Playing { cart } | Phase::Inserting { cart, .. } => std::mem::take(cart),
             _ => return,
         };
         self.end_link();
         self.close_game_menu();
-        self.flush_eject(&cart);
+        // a game that waits for its save has none of its own to keep yet
+        if !self.romm.waiting() {
+            self.flush_eject(&cart);
+            if let Some(game) = game {
+                self.romm.push(game);
+            }
+        }
         self.refusal = None;
         self.refused_from = None;
         self.phase = Phase::Ejecting {
@@ -2453,6 +2702,7 @@ impl App {
             return;
         }
         self.flush_resume();
+        self.push_open();
         let cart = match &mut self.phase {
             Phase::Playing { cart } | Phase::Polaroids { cart } => Some(std::mem::take(cart)),
             _ => None,
@@ -2769,6 +3019,7 @@ impl App {
 
     fn refuse_seated(&mut self) {
         self.close_game_menu();
+        self.push_open();
         let caught = self.seat();
         let cart = match &mut self.phase {
             Phase::Playing { cart } => Some(std::mem::take(cart)),
@@ -2870,6 +3121,7 @@ impl App {
             self.end_link();
         }
         self.close_game_menu();
+        self.push_open();
         self.powering_off = true;
         self.act_at = self.now() + SHUTDOWN_SHOW_MS;
         self.set_led(LedState::Off);
@@ -2882,6 +3134,7 @@ impl App {
             return;
         }
         self.close_game_menu();
+        self.push_open();
         self.restarting = true;
         self.act_at = self.now() + SHUTDOWN_SHOW_MS;
         self.set_led(LedState::Off);
