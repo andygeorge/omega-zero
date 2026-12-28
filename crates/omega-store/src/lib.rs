@@ -35,7 +35,7 @@ pub use gba::{header_clean, header_code, header_title};
 pub use platform::Platform;
 pub use region::Region;
 pub use ring::{StateEntry, StateRing, RING_MAX};
-pub use scan::{initial, is_hidden, scan, sort_key, Cart, StoreError};
+pub use scan::{initial, is_hidden, remove_rom, scan, sort_key, Cart, StoreError};
 pub use screen_filter::ScreenFilter;
 pub use stamp::{
     civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,

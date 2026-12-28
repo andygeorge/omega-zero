@@ -24,6 +24,7 @@ mod clock;
 mod controls;
 mod core_options;
 mod core_picker;
+mod delete;
 mod disc_screen;
 mod discs;
 mod dist;

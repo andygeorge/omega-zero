@@ -4,7 +4,8 @@
 //! rather than under it, and slides the mirror way: the shelf leaves to the left as Settings
 //! comes in from the right, and going back Settings leaves to the right as the shelf comes back
 //! from the left. Only those two slides go the mirror way: the screens under Settings, and the
-//! Controls panel under the shelf, go deeper and back. The backdrop under them never moves.
+//! Controls and DELETE panels under the shelf, go deeper and back. The backdrop under them never
+//! moves.
 //!
 //! The shelf slides in two layers rather than as one: its carts leave across, the way the
 //! slide goes, and its top bar up off the screen, and they come back the same ways.

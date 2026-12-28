@@ -3,7 +3,8 @@
 //! omega-input do it. A PlayStation game has L2 and R2 of its own, so it fast-forwards on
 //! SELECT+R2, has nothing to rewind it and swaps discs on SELECT+MENU; only the GBA and the Game
 //! Boys link and have a colour correction; only the GBA and the SNES have a core to pick; only
-//! the Game Boys leave L1 and R1 to the picture's size.
+//! the Game Boys leave L1 and R1 to the picture's size; a PlayStation game is not one DELETE
+//! takes off the card.
 //!
 //! It is a lone panel, as flow.html's `#screen=controls`: SHELF and IN GAME side by side, each a
 //! heading and then a line a button, the buttons in the frame's bright colour and what they do
@@ -42,6 +43,9 @@ impl ControlsView {
         let mut shelf = vec![("A", "PLAY"), ("HOLD A", "CLEAN START")];
         if Core::for_platform(platform).len() > 1 {
             shelf.push(("X", "CORE"));
+        }
+        if platform != Platform::Ps1 {
+            shelf.push(("Y", "DELETE"));
         }
         shelf.extend([
             ("START", "SETTINGS"),
