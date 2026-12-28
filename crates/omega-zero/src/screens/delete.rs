@@ -9,17 +9,20 @@
 //!
 //! Where saves sync with RomM the worker is asked first, since only it knows what is owed: a save
 //! that has yet to reach RomM, a conflict nobody has chosen in, or a call under way keeps the ROM
-//! on the card, and the panel says which. Grout reads the ROM to tell what a save holds, so one
-//! sent after its ROM had gone could go up without all of it. Only a save the sync has on its
-//! list is known to be owed: one RomM was never sent, on a console paired after it was made, is
-//! as safe on the card as it was. B gives the asking up; once the ROM has gone the worker is
-//! told, and drops what it kept about the game.
+//! on the card, and the panel says which. So does a sync that is not running on a paired console,
+//! or one that gives no answer in `ANSWER_MS`, as what is owed cannot then be told. Grout reads
+//! the ROM to tell what a save holds, so one sent after its ROM had gone could go up without all
+//! of it. Only a save the sync has on its list is known to be owed: one RomM was never sent, on a
+//! console paired after it was made, is as safe on the card as it was. B gives the asking up;
+//! once the ROM has gone the worker is told, and drops what it kept about the game.
 //!
 //! A console with no pairing keeps its last two games: one game alone goes straight in at every
-//! boot and does not come out, so the shelf and Settings would be out of reach.
+//! boot and does not come out, so the shelf and Settings would be out of reach. A paired one may
+//! be left with one game, or none, for RomM to send it more; should its pairing then go, that one
+//! game is as alone as any.
 //!
-//! A PlayStation game is a set of files, a `.cue` and its `.bin`s or several discs, and Y on its
-//! shelf is refused.
+//! A PlayStation game may be a set of files, a `.cue` and its `.bin`s or several discs, and Y on
+//! its shelf is refused.
 
 use std::path::{Path, PathBuf};
 
@@ -86,11 +89,11 @@ impl DeleteRow {
 /// Why the game is still on the card after A on DELETE.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Kept {
-    /// The save sync needs its ROM.
+    /// The save sync needs its ROM, or cannot tell whether it does.
     Needed(Needed),
     /// The worker did not say in time whether it does.
     NoAnswer,
-    /// The console has no pairing and two games, and would be left with one.
+    /// The console has no pairing, and would be left with one game.
     LastTwo,
     /// The file would not go.
     Failed,
@@ -102,6 +105,7 @@ impl Kept {
             Kept::Needed(Needed::Unsent) => "Its save has yet to reach RomM.",
             Kept::Needed(Needed::Conflict) => "Its saves here and in RomM differ.",
             Kept::Needed(Needed::Busy) => "RomM is at work on it. Try again.",
+            Kept::Needed(Needed::Unknown) => "The save sync is not running.",
             Kept::NoAnswer => "The save sync did not answer.",
             Kept::LastTwo => "The last two games stay.",
             Kept::Failed => "It could not be deleted.",
@@ -235,8 +239,15 @@ impl App {
     /// Asks the worker whether the game's ROM is needed, or with no worker deletes it at once.
     fn ask_to_delete(&mut self) {
         let now = self.now();
-        // as `eject` has it: one game alone on a console with no pairing does not come out
-        let last_two = !self.romm.paired() && self.carts().count() == 2;
+        let Phase::Delete(screen) = &self.phase else {
+            return;
+        };
+        // as `eject` has it: one game alone on a console with no pairing does not come out. Each
+        // cart's ROM is looked for, as the shelf may still show a game taken off the card by
+        // hand, and one that has gone already leaves no fewer games behind it
+        let left = |c: &&Cart| c.rom != screen.rom && c.rom.exists();
+        let last_two =
+            !self.romm.paired() && screen.rom.exists() && self.carts().filter(left).count() == 1;
         let Phase::Delete(screen) = &mut self.phase else {
             return;
         };

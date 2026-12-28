@@ -99,7 +99,7 @@ fn only_a_file_a_scan_makes_a_cart_of_is_taken() {
         (Platform::Gba, "Games/GBA/Emerald"),
         // a download of Grout's under way
         (Platform::Gba, "Games/GBA/.grout-1f-Emerald.gba"),
-        // a set of files, which is not one to take
+        // a PlayStation game may be a set of files, and no file of one is taken
         (Platform::Ps1, "Games/PS1/Wipeout.chd"),
         (Platform::Ps1, "Games/PS1/Wipeout.cue"),
     ] {

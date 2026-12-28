@@ -77,7 +77,7 @@ pub enum RommJob {
     StopAll,
     /// The player wants `game` off the card: say whether its ROM is needed there still, in a
     /// `Removable` with the same ticket. `paired` is whether the console holds a pairing as the
-    /// app has it, which it may while Grout cannot be used: its saves are still owed to RomM.
+    /// app has it, which it may while Grout cannot be used: what is owed cannot be told then.
     Remove {
         game: Game,
         ticket: u64,
@@ -95,6 +95,9 @@ pub enum RommJob {
 pub enum Needed {
     /// A call about the game is under way, or the game is open or has a call waiting its turn.
     Busy,
+    /// The console holds a pairing and Grout cannot be used, so whether the game's save is in
+    /// conflict or has reached RomM cannot be told.
+    Unknown,
     /// Its save changed here and in RomM, and which to keep is not chosen yet.
     Conflict,
     /// Its save has yet to reach RomM: it waits to be sent, or for its turn in a sync of every
@@ -617,7 +620,7 @@ impl Runner {
     }
 
     /// Why `game`'s ROM has to stay on the card for now, if it has to. `paired` is the app's
-    /// word that the console holds a pairing, which stands where Grout's cannot be had.
+    /// word that the console holds a pairing.
     fn needed(&self, game: &Game, paired: bool) -> Option<Needed> {
         let about = |main: &Main| match main {
             Main::Refresh => false,
@@ -636,6 +639,12 @@ impl Runner {
         if running || waiting {
             return Some(Needed::Busy);
         }
+        // a save that never syncs is owed to nobody, and with no pairing there is nobody to owe
+        let syncs = game.runtime(&self.root).is_some();
+        // the app's pairing is one Grout did not take up, so nothing here tells what is owed
+        if syncs && paired && !self.paired {
+            return Some(Needed::Unknown);
+        }
         let conflict = self
             .issues
             .get(&game.key())
@@ -643,8 +652,7 @@ impl Runner {
         if conflict {
             return Some(Needed::Conflict);
         }
-        // a save that never syncs is owed to nobody, and with no pairing there is nobody to owe
-        let owed = (self.paired || paired) && game.runtime(&self.root).is_some();
+        let owed = syncs && self.paired;
         let listed = owed && self.pending.all().iter().any(|(g, _)| g == game);
         // a sync of every game stalls while there is no network, with nothing under way
         let unsent = listed || self.all.left.contains(game);
@@ -661,6 +669,7 @@ impl Runner {
         if let Some((_, asking)) = listed {
             self.pending.sent(game, asking);
         }
+        self.issue(game, None);
     }
 
     /// Gives up the conflicts waiting to be settled that `which` names. One settled later than

@@ -1,8 +1,10 @@
 //! Taking a game off the card. Y on the shelf opens DELETE for the cart the shelf is on, with
 //! its cursor on KEEP; the game goes only with a move of the cursor and then A. Its ROM is the
 //! one file that changes on the card: its save, its save states and its label stay. Where saves
-//! sync with RomM the worker is asked first, and a save it still has to send, a conflict or a
-//! call under way keeps the game.
+//! sync with RomM the worker is asked first, and a save it still has to send, a conflict, a call
+//! under way, a sync that is not running or one that does not answer keeps the game. A console
+//! with no pairing keeps the last two games whose ROMs are on the card, and a PlayStation game is
+//! refused.
 //!
 //! Set KIT_OUT to a folder to have each panel written there as a PNG.
 
@@ -38,10 +40,11 @@ const CARTS: [TexId; 3] = [
 ];
 
 /// Everything DELETE can say under its rows in place of what stays.
-const KEPT: [Kept; 6] = [
+const KEPT: [Kept; 7] = [
     Kept::Needed(Needed::Unsent),
     Kept::Needed(Needed::Conflict),
     Kept::Needed(Needed::Busy),
+    Kept::Needed(Needed::Unknown),
     Kept::NoAnswer,
     Kept::LastTwo,
     Kept::Failed,
@@ -300,6 +303,22 @@ fn a_held_before_delete_opened_starts_no_game_under_it() {
 }
 
 #[test]
+fn an_a_let_go_on_the_shelf_delete_was_shut_on_starts_no_game() {
+    let (_d, mut a) = on_shelf();
+    // all between two frames: nothing but DELETE opening has let go of the A
+    for action in [
+        Action::GbaDown(Btn::A),
+        Action::GbaDown(Btn::Y),
+        Action::GbaDown(Btn::B),
+        Action::GbaUp(Btn::A),
+    ] {
+        a.apply(action);
+    }
+    a.update(2.0);
+    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
+}
+
+#[test]
 fn a_shelf_left_empty_gives_way_to_the_next_with_a_game() {
     let d = tmp_root_with_carts(&["Emerald"]);
     write_gb_cart(&d, "Tetris", "TETRIS");
@@ -334,6 +353,53 @@ fn a_console_with_no_pairing_keeps_its_last_two_games() {
     assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
     assert_eq!(stems(&a), ["Fusion", "Ruby"]);
     assert_eq!(files(d.path()), before);
+}
+
+#[test]
+fn the_last_two_games_are_those_on_the_card_not_those_on_the_shelf() {
+    // a game taken off the card by hand is on the shelf until the next boot
+    let (d, mut a) = on_shelf();
+    std::fs::remove_file(rom(d.path(), "Ruby")).unwrap();
+    delete(&mut a);
+    assert_eq!(
+        screen(&a).kept,
+        Some(Kept::LastTwo),
+        "one game would be left"
+    );
+    assert!(rom(d.path(), "Emerald").exists());
+    press(&mut a, Btn::B);
+    // the game that has gone already leaves two behind it, and takes only its cart
+    press(&mut a, Btn::Right);
+    press(&mut a, Btn::Right);
+    assert_eq!(a.selected_stem(), Some("Ruby"));
+    delete(&mut a);
+    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
+    assert_eq!(stems(&a), ["Emerald", "Fusion"]);
+}
+
+#[test]
+fn a_game_gone_from_the_card_already_gives_up_its_cart_with_one_game_left() {
+    let (d, mut a) = on_shelf();
+    std::fs::remove_file(rom(d.path(), "Fusion")).unwrap();
+    std::fs::remove_file(rom(d.path(), "Ruby")).unwrap();
+    press(&mut a, Btn::Right);
+    press(&mut a, Btn::Right);
+    assert_eq!(a.selected_stem(), Some("Ruby"));
+    delete(&mut a);
+    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
+    assert_eq!(stems(&a), ["Emerald", "Fusion"]);
+    assert!(rom(d.path(), "Emerald").exists());
+}
+
+#[test]
+fn the_only_game_on_the_card_goes_for_it_leaves_none_alone() {
+    let (d, mut a) = on_shelf();
+    std::fs::remove_file(rom(d.path(), "Fusion")).unwrap();
+    std::fs::remove_file(rom(d.path(), "Ruby")).unwrap();
+    delete(&mut a);
+    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
+    assert!(!rom(d.path(), "Emerald").exists());
+    assert_eq!(stems(&a), ["Fusion", "Ruby"]);
 }
 
 #[test]
@@ -618,6 +684,30 @@ fn a_paired_console_may_delete_down_to_an_empty_shelf() {
 }
 
 #[test]
+fn a_console_whose_pairing_is_lost_still_asks_the_worker_it_has() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion", "Ruby"]);
+    crate::romm_app::paired(d.path());
+    let mut r = Rig::boot(d, None);
+    r.run(16);
+    r.romm.say(RommEvent::Unpaired);
+    r.run(16);
+    r.romm.take();
+    assert!(!r.a.romm().paired());
+    for btn in [Btn::Y, Btn::Down, Btn::A] {
+        rig_press(&mut r, btn);
+    }
+    // a call from before the pairing was lost may still be under way
+    let asked = RommJob::Remove {
+        game: game("Emerald"),
+        ticket: 1,
+        paired: false,
+    };
+    assert_eq!(asks(&r), [asked]);
+    assert!(rom(r.d.path(), "Emerald").exists());
+    assert!(screen(&r.a).asking());
+}
+
+#[test]
 fn only_b_is_taken_while_the_save_sync_has_yet_to_answer() {
     let mut r = asked();
     for btn in [Btn::Up, Btn::Down, Btn::A, Btn::Y, Btn::X, Btn::Start] {
@@ -647,6 +737,7 @@ fn a_rom_the_save_sync_needs_stays_and_delete_says_why() {
         (Needed::Unsent, "Its save has yet to reach RomM."),
         (Needed::Conflict, "Its saves here and in RomM differ."),
         (Needed::Busy, "RomM is at work on it. Try again."),
+        (Needed::Unknown, "The save sync is not running."),
     ] {
         let mut r = asked();
         answer(&mut r, "Emerald", 1, Some(needed));

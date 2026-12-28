@@ -137,8 +137,8 @@ fn label_of(root: &Path, platform: Platform, stem: &str, rom: &Path) -> Option<P
 /// Takes the ROM `rom` of a `platform` game off the card, and nothing else of the game's: its
 /// save, its save states and its label stay where they are. Only a file a scan would have made
 /// a cart of is taken, one straight in the system's folder under `root` that the system reads;
-/// a PlayStation game is a set of files, and none of them is. A ROM that is gone already is no
-/// error.
+/// a PlayStation game may be a set of files, and no file of one is. A ROM that is gone already
+/// is no error.
 pub fn remove_rom(root: &Path, platform: Platform, rom: &Path) -> std::io::Result<()> {
     let dir = root.join("Games").join(platform.dir_name());
     let a_cart = platform != Platform::Ps1

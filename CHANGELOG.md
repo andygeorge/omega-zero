@@ -53,10 +53,11 @@
 - The RG34XX SP is listed as supported.
 - Y on the shelf opens DELETE, for the game the shelf is on: KEEP, or DELETE to take its ROM off
   the card. Its save, its save states and its label stay, so a game put back goes on from where
-  it was. A PlayStation game, which is several files, is not deleted this way. A console that is
-  not paired with RomM keeps its last two games, as one game alone goes straight in at every boot
-  and leaves no shelf to come back to. Where saves sync with RomM, a game whose save has yet to
-  get there, or is in conflict, stays on the card until that is settled.
+  it was. A PlayStation game, which may be several files, is not deleted this way. A console that
+  is not paired with RomM keeps its last two games, as one game alone goes straight in at every
+  boot and leaves no shelf to come back to. Where saves sync with RomM, a game whose save is still
+  waiting to be sent, or is in conflict, stays on the card until that is settled, and so does any
+  game whose saves sync while the sync is not running.
 
 ## omega-zero 1.2.0
 

@@ -1405,6 +1405,11 @@ fn a_game_whose_save_has_yet_to_reach_romm_stays_until_it_has() {
     r.ask(RommJob::Push(game.clone()));
     assert_eq!(r.needed(&game), Some(Needed::Unsent));
     assert_eq!(
+        r.needed_as(&game, false),
+        Some(Needed::Unsent),
+        "the worker holds a pairing the app has yet to hear of"
+    );
+    assert_eq!(
         r.pending(),
         "GBA/A.gba\n",
         "it was taken off the list unsent"
@@ -1585,7 +1590,7 @@ fn with_no_pairing_a_save_that_waited_is_owed_to_nobody() {
 }
 
 #[test]
-fn a_console_the_app_has_as_paired_owes_its_saves_where_grout_cannot_be_had() {
+fn a_console_the_app_has_as_paired_keeps_its_games_where_grout_cannot_be_had() {
     let root = card();
     std::fs::write(root.path().join(PENDING), "GBA/A.gba\n").unwrap();
     let (mut runner, events, _kept) = idle(&root);
@@ -1593,10 +1598,18 @@ fn a_console_the_app_has_as_paired_owes_its_saves_where_grout_cannot_be_had() {
     let news: Vec<RommEvent> = events.try_iter().collect();
     assert!(news.contains(&RommEvent::NoLibrary), "{news:?}");
     let game = Game::new(Platform::Gba, &PathBuf::from("A.gba")).unwrap();
-    for (paired, needed) in [(true, Some(Needed::Unsent)), (false, None)] {
-        runner.work(Work::Job(remove(&game, paired)));
+    let unlisted = Game::new(Platform::Gba, &PathBuf::from("B.gba")).unwrap();
+    let never = Game::new(Platform::Nes, &PathBuf::from("C.nes")).unwrap();
+    for (game, paired, needed) in [
+        (&game, true, Some(Needed::Unknown)),
+        // a conflict from an earlier boot is on books that were never read
+        (&unlisted, true, Some(Needed::Unknown)),
+        (&never, true, None),
+        (&game, false, None),
+    ] {
+        runner.work(Work::Job(remove(game, paired)));
         let news: Vec<RommEvent> = events.try_iter().collect();
-        assert_eq!(removable(&news, &game), needed, "paired: {paired}");
+        assert_eq!(removable(&news, game), needed, "{game:?}, paired: {paired}");
     }
     let left = std::fs::read_to_string(root.path().join(PENDING)).unwrap();
     assert_eq!(left, "GBA/A.gba\n");
