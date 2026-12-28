@@ -107,6 +107,16 @@ A player's save is worth more than any feature. The code keeps these, and a chan
 
 `task build:device` builds in a `rust:1-bullseye` container (Docker) and expects it to be arm64: it sets no `--platform`. On an x86-64 host, Docker must be set to run arm64 images under emulation, which is slow, or the task fails at its `aarch64` check. `task build:device:cross` cross-compiles there, and puts the binary in `target-device/aarch64-unknown-linux-gnu/<profile>/`. `deploy:device`, `deploy:wifi` and `dist:device` call `build:device` and do not look in that folder. Three cores have a `:cross` task (`pce_fast`, `fceumm`, `genesis_plus_gx`); the other five do not. `PROFILE=device-dev` builds faster than the default `device` (fat LTO).
 
+## Releases
+
+`.github/workflows/release.yml` makes a release in the repository it runs in, a fork too.
+
+- A pushed tag `v*` is released under its name. A tag with a dash in it, `v1.3.0-rc.1`, is a pre-release.
+- A run by hand with a `tag` makes that tag on the commit it built and releases it: `gh workflow run release.yml --ref main -f tag=v1.3.0 -f prerelease=true`. The tag must not be there yet, and the commit's workflows must be those of the default branch: the job's token can release no other. With no `tag` the run builds the card tree as an artifact and releases nothing.
+- A release needs the secrets `OMEGA_SS_DEVID` and `OMEGA_SS_DEVPASSWORD`, ScreenScraper's key. A pre-release goes out without them, and its notes say that Cart Labels fetches nothing.
+- libgrout is built in its own job, on the runner, as Grout's build needs docker. The card tree's job runs in a container and takes the library as an artifact.
+- The version a console shows on its About screen is the crates' `version`, not the tag. A `release:` commit sets every crate and the changelog's heading, as `1a9196b` did.
+
 ## Commits and pull requests
 
 - A commit subject is `area: what is now true`, as in `nes: NES games on FCEUmm`, the style of the recent history. The body says what a player or a maintainer sees, and why.
