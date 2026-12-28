@@ -386,7 +386,7 @@ fn each_system_is_named_to_grout_by_what_keeps_its_save_as_sav() {
         (Platform::Md, "A.md"),
     ] {
         let game = Game::new(platform, &PathBuf::from(file)).unwrap();
-        assert_eq!(game.runtime(root), None, "{platform:?}");
+        assert_eq!(game.runtime(root), Some(json!({})), "{platform:?}");
     }
 }
 
@@ -562,6 +562,15 @@ fn a_save_left_over_from_the_last_boot_is_sent() {
 }
 
 #[test]
+fn a_save_that_waited_since_before_its_system_synced_is_sent() {
+    let root = card();
+    std::fs::write(root.path().join(PENDING), "MD/A.md\nNES/A.nes\nPCE/A.pce\n").unwrap();
+    let r = rig_on(root).up();
+    assert_eq!(r.fake.count("sync.run"), 3);
+    assert_eq!(r.pending(), "");
+}
+
+#[test]
 fn a_push_is_on_the_card_before_ask_returns() {
     let root = card();
     let mut jobs = spawn(root.path().to_path_buf(), Box::new(|_| Err("none".into())));
@@ -675,7 +684,7 @@ fn systems_are_turned_on_by_the_servers_own_folder_names() {
         Ok(json!([
             { "slug": "gba", "fs_slug": "GBA", "enabled": false },
             { "slug": "sfam", "fs_slug": "SFC", "enabled": false },
-            { "slug": "nes", "fs_slug": "NES", "enabled": false },
+            { "slug": "psx", "fs_slug": "PS", "enabled": false },
         ])),
     );
     r.fake.slow("library.refresh");
@@ -1084,6 +1093,28 @@ fn a_snes_folder_grout_would_misread_is_not_synced() {
 }
 
 #[test]
+fn a_mega_drive_folder_grout_would_misread_is_not_synced() {
+    for ext in Platform::Md.extensions() {
+        let root = card();
+        for dir in ["Games/MD", "Saves/MD"] {
+            std::fs::create_dir_all(root.path().join(dir)).unwrap();
+        }
+        let mut r = rig_on(root).up();
+        let z = r.game(Platform::Md, &format!("Z.{ext}"));
+        r.write_sav(&z, b"z");
+        // a save named after a whole ROM file, as some frontends name them
+        let stray = r.sav(&z).with_file_name(format!("A.{ext}.sav"));
+        std::fs::write(&stray, b"a").unwrap();
+        r.ask(RommJob::Pull(z.clone(), 1));
+        assert_eq!(r.ready(), [Pulled::Not(Unsynced::Failed)], "{ext}");
+        assert_eq!(r.fake.count("sync.run"), 0, "{ext}");
+        std::fs::remove_file(&stray).unwrap();
+        r.ask(RommJob::Pull(z, 2));
+        assert_eq!(r.ready(), [Pulled::Same], "{ext}");
+    }
+}
+
+#[test]
 fn a_second_srm_of_a_game_is_moved_too() {
     let mut r = rig().up();
     let a = r.game(Platform::Snes, "A.sfc");
@@ -1281,7 +1312,7 @@ fn an_installed_game_is_told_by_its_shelf() {
 }
 
 #[test]
-fn a_game_sent_for_a_system_that_does_not_sync_is_told_by_its_shelf() {
+fn a_nes_mega_drive_or_pc_engine_game_sent_is_told_by_its_shelf() {
     let mut r = rig().up();
     let (id, _) = r.fake.last("installs.watch");
     for platform in [Platform::Nes, Platform::Md, Platform::Pce] {
@@ -1301,17 +1332,17 @@ fn a_game_sent_for_a_system_that_does_not_sync_is_told_by_its_shelf() {
     }
 }
 
-/// Each system RomM may send a game of: its name to RomM, its shelf, and whether its saves sync.
-const SENT: [(&str, Platform, bool); 9] = [
-    ("gb", Platform::Gb, true),
-    ("gbc", Platform::Gbc, true),
-    ("gba", Platform::Gba, true),
-    ("snes", Platform::Snes, true),
-    ("sfam", Platform::Snes, true),
-    ("nes", Platform::Nes, false),
-    ("famicom", Platform::Nes, false),
-    ("genesis", Platform::Md, false),
-    ("tg16", Platform::Pce, false),
+/// Each system RomM may send a game of, and its saves sync: its name to RomM and its shelf.
+const SENT: [(&str, Platform); 9] = [
+    ("gb", Platform::Gb),
+    ("gbc", Platform::Gbc),
+    ("gba", Platform::Gba),
+    ("snes", Platform::Snes),
+    ("sfam", Platform::Snes),
+    ("nes", Platform::Nes),
+    ("famicom", Platform::Nes),
+    ("genesis", Platform::Md),
+    ("tg16", Platform::Pce),
 ];
 
 /// The rows of the card's description under `[platforms]`, as they are written.
@@ -1334,12 +1365,9 @@ fn the_card_is_described_with_saves_for_the_systems_that_sync_and_no_others() {
     // the one way of writing it: a row spaced another way, or one in a table of its own, fails
     let rows: Vec<String> = SENT
         .iter()
-        .map(|(slug, platform, syncs)| {
+        .map(|(slug, platform)| {
             let dir = platform.dir_name();
-            match syncs {
-                true => format!("{slug} = {{ roms = [\"{dir}\"], saves = [\"{dir}\"] }}"),
-                false => format!("{slug} = {{ roms = [\"{dir}\"] }}"),
-            }
+            format!("{slug} = {{ roms = [\"{dir}\"], saves = [\"{dir}\"] }}")
         })
         .collect();
     assert_eq!(described(), rows);
@@ -1354,15 +1382,14 @@ fn the_card_is_described_with_saves_for_the_systems_that_sync_and_no_others() {
     // under the other layout Grout looks for a save beside its game, `saves` in its row or none
     assert!(definition.contains("\nlayout = { value = \"per-emulator\" }\n"));
 
-    let syncing: Vec<&str> = SENT.iter().filter(|s| s.2).map(|s| s.0).collect();
+    let syncing: Vec<&str> = SENT.iter().map(|s| s.0).collect();
     assert_eq!(syncing, SLUGS, "a system has a saves folder and no sync");
-    for (slug, platform, syncs) in SENT {
+    for (slug, platform) in SENT {
         let file = format!("A.{}", platform.extensions()[0]);
         let game = Game::new(platform, &PathBuf::from(file)).unwrap();
-        assert_eq!(
+        assert!(
             game.runtime(root.path()).is_some(),
-            syncs,
-            "{slug}: Grout is asked for its save just when it has a saves folder"
+            "{slug}: it has a saves folder, and Grout is not asked for its save"
         );
     }
     for platform in Platform::ALL {
@@ -1373,16 +1400,13 @@ fn the_card_is_described_with_saves_for_the_systems_that_sync_and_no_others() {
 }
 
 #[test]
-fn a_game_of_a_system_that_does_not_sync_never_has_its_save_asked_after() {
+fn a_game_whose_save_grout_cannot_read_never_has_it_asked_after() {
     let mut r = rig().up();
     let before = r.fake.count("sync.run");
-    for (n, (platform, file)) in [
-        (Platform::Nes, "A.nes"),
-        (Platform::Md, "A.md"),
-        (Platform::Pce, "A.pce"),
-    ]
-    .into_iter()
-    .enumerate()
+    write_selected_core(r.root.path(), "A", Core::Gpsp).unwrap();
+    for (n, (platform, file)) in [(Platform::Gba, "A.gba"), (Platform::Ps1, "A.cue")]
+        .into_iter()
+        .enumerate()
     {
         for dir in ["Games", "Saves"] {
             std::fs::create_dir_all(r.root.path().join(dir).join(platform.dir_name())).unwrap();
@@ -1406,6 +1430,106 @@ fn a_game_of_a_system_that_does_not_sync_never_has_its_save_asked_after() {
     assert_eq!(r.fake.count("sync.run"), before);
     assert_eq!(r.fake.count("sync.resolve"), 0);
     assert!(!r.root.path().join("Config/.grout-pull").exists());
+}
+
+#[test]
+fn a_nes_mega_drive_or_pc_engine_save_syncs_as_a_snes_one_does() {
+    let mut r = rig().up();
+    r.fake.slow("sync.run");
+    let files = [
+        (Platform::Nes, Core::Fceumm),
+        (Platform::Md, Core::GenesisPlusGx),
+        (Platform::Pce, Core::PceFast),
+    ]
+    .into_iter()
+    .flat_map(|(platform, core)| {
+        let files = platform.extensions().iter();
+        files.map(move |ext| (platform, format!("As {ext}.{ext}"), core))
+    });
+    for (n, (platform, file, core)) in files.enumerate() {
+        for dir in ["Games", "Saves"] {
+            std::fs::create_dir_all(r.root.path().join(dir).join(platform.dir_name())).unwrap();
+        }
+        let game = r.game(platform, &file);
+        let rom = game.rom(r.root.path()).to_string_lossy().into_owned();
+        // a save from before its system synced, named as another frontend names it
+        let srm = r.sav(&game).with_extension("srm");
+        std::fs::write(&srm, b"old").unwrap();
+        r.ring(&game, core).write_resume(b"state").unwrap();
+
+        r.ask(RommJob::Pull(game.clone(), n as u64));
+        let (id, args) = r.fake.last("sync.run");
+        assert_eq!(args["phase"], "pre", "{file}");
+        assert_eq!(args["rom_path"], rom, "{file}");
+        // named a core, Grout would look for the save as that core's own frontend keeps it
+        assert_eq!(args["games"], json!({ rom.clone(): {} }), "{file}");
+        assert_eq!(std::fs::read(r.sav(&game)).unwrap(), b"old", "{file}");
+        let aside = srm.with_extension("srm.old");
+        assert_eq!(std::fs::read(aside).unwrap(), b"old", "{file}");
+        assert!(!srm.exists(), "{file}: Grout names each save by the first");
+        r.write_sav(&game, b"new");
+        r.finish(id, report("download", "download-server-ahead", "done"));
+        assert_eq!(r.ready(), [Pulled::New { settled: true }], "{file}");
+        assert_eq!(r.ring(&game, core).read_resume().unwrap(), None, "{file}");
+
+        r.ask(RommJob::Push(game.clone()));
+        let (id, args) = r.fake.last("sync.run");
+        assert_eq!(args["phase"], "post", "{file}");
+        assert_eq!(args["games"], json!({ rom: {} }), "{file}");
+        assert_eq!(r.pending(), format!("{}\n", game.key()), "{file}");
+        r.finish(id, pushed());
+        r.ask(RommJob::Free);
+        assert_eq!(r.pending(), "", "{file} is still to be sent");
+        assert_eq!(r.needed(&game), None, "{file}");
+    }
+}
+
+#[test]
+fn syncing_all_takes_in_the_nes_the_mega_drive_and_the_pc_engine() {
+    let mut r = rig().up();
+    for platform in [Platform::Nes, Platform::Md, Platform::Pce] {
+        // with no saves folder yet, as on a card whose games of the system were never played
+        std::fs::create_dir_all(r.root.path().join("Games").join(platform.dir_name())).unwrap();
+        r.game(platform, &format!("A.{}", platform.extensions()[0]));
+    }
+    r.ask(RommJob::SyncAll { migrate: false });
+    let calls = r.fake.calls.lock().unwrap();
+    let mut asked: Vec<&str> = calls
+        .iter()
+        .filter(|(_, method, _)| method == "sync.run")
+        .filter_map(|(_, _, args)| args["rom_path"].as_str())
+        .filter_map(|rom| rom.strip_prefix(r.root.path().to_str()?))
+        .collect();
+    asked.sort_unstable();
+    assert_eq!(
+        asked,
+        ["/Games/MD/A.md", "/Games/NES/A.nes", "/Games/PCE/A.pce"]
+    );
+    assert_eq!(r.issues(), None, "a game of theirs did not sync");
+}
+
+#[test]
+fn the_nes_the_mega_drive_and_the_pc_engine_are_turned_on_at_the_server() {
+    let mut r = rig();
+    let theirs = ["nes", "famicom", "genesis", "tg16"];
+    let off: Vec<Value> = theirs
+        .iter()
+        .chain(&["psx"])
+        .map(|slug| json!({ "slug": slug, "fs_slug": slug, "enabled": false }))
+        .collect();
+    r.fake.reply("library.platforms", Ok(json!(off)));
+    r.fake.slow("library.refresh");
+    r.ask(RommJob::Start(conf()));
+    r.ask(RommJob::Online(true));
+    let (id, _) = r.fake.last("library.refresh");
+    r.finish(id, Ok(json!({})));
+    let calls = r.fake.calls.lock().unwrap();
+    let on: Vec<&Value> = calls
+        .iter()
+        .filter(|(_, method, _)| method == "settings.set_directory_mapping")
+        .map(|(_, _, args)| &args["slug"])
+        .collect();
+    assert_eq!(on, theirs);
 }
 
 #[test]
@@ -1448,16 +1572,16 @@ fn a_game_whose_save_has_yet_to_reach_romm_stays_until_it_has() {
 fn asking_whether_a_game_may_go_changes_nothing() {
     let mut r = rig();
     r.ask(RommJob::Start(conf()));
-    std::fs::create_dir_all(r.root.path().join("Games/NES")).unwrap();
-    let nes = r.game(Platform::Nes, "A.nes");
-    r.ask(RommJob::Push(nes.clone()));
+    std::fs::create_dir_all(r.root.path().join("Games/PS1")).unwrap();
+    let ps1 = r.game(Platform::Ps1, "A.cue");
+    r.ask(RommJob::Push(ps1.clone()));
     r.news();
     for paired in [true, false] {
-        r.ask(remove(&nes, paired));
+        r.ask(remove(&ps1, paired));
         let news = r.news();
-        assert_eq!(removable(&news, &nes), None);
+        assert_eq!(removable(&news, &ps1), None);
         assert_eq!(news.len(), 1, "{news:?}");
-        assert_eq!(r.pending(), "NES/A.nes\n", "the game is still on the card");
+        assert_eq!(r.pending(), "PS1/A.cue\n", "the game is still on the card");
     }
 }
 
@@ -1578,16 +1702,16 @@ fn a_sync_of_every_game_that_waits_for_the_server_owes_its_games_with_no_call_un
 fn a_game_whose_saves_never_sync_leaves_with_its_place_on_the_list() {
     let mut r = rig();
     r.ask(RommJob::Start(conf()));
-    std::fs::create_dir_all(r.root.path().join("Games/NES")).unwrap();
-    let nes = r.game(Platform::Nes, "A.nes");
+    std::fs::create_dir_all(r.root.path().join("Games/PS1")).unwrap();
+    let ps1 = r.game(Platform::Ps1, "A.cue");
     let gpsp = r.game(Platform::Gba, "B.gba");
     write_selected_core(r.root.path(), "B", Core::Gpsp).unwrap();
-    for game in [&nes, &gpsp] {
+    for game in [&ps1, &gpsp] {
         r.ask(RommJob::Push(game.clone()));
     }
-    assert_eq!(r.pending(), "GBA/B.gba\nNES/A.nes\n");
-    assert_eq!(r.needed(&nes), None);
-    r.ask(RommJob::Removed(nes));
+    assert_eq!(r.pending(), "GBA/B.gba\nPS1/A.cue\n");
+    assert_eq!(r.needed(&ps1), None);
+    r.ask(RommJob::Removed(ps1));
     assert_eq!(r.pending(), "GBA/B.gba\n");
     assert_eq!(r.needed(&gpsp), None);
     r.ask(RommJob::Removed(gpsp));
@@ -1622,7 +1746,7 @@ fn a_console_the_app_has_as_paired_keeps_its_games_where_grout_cannot_be_had() {
     assert!(news.contains(&RommEvent::NoLibrary), "{news:?}");
     let game = Game::new(Platform::Gba, &PathBuf::from("A.gba")).unwrap();
     let unlisted = Game::new(Platform::Gba, &PathBuf::from("B.gba")).unwrap();
-    let never = Game::new(Platform::Nes, &PathBuf::from("C.nes")).unwrap();
+    let never = Game::new(Platform::Ps1, &PathBuf::from("C.cue")).unwrap();
     for (game, paired, needed) in [
         (&game, true, Some(Needed::Unknown)),
         // a conflict from an earlier boot is on books that were never read

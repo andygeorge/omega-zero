@@ -63,17 +63,18 @@ impl Game {
     }
 
     /// What Grout is told runs the game, which is how it finds the save: `None` for a game whose
-    /// save it would look for under another name than omega-zero keeps it by, and for a game of
-    /// a system whose saves stay on the card.
+    /// save it would look for under another name than omega-zero keeps it by.
     pub fn runtime(&self, root: &Path) -> Option<Value> {
         let platform = self.platform();
         match core_for_platform(root, self.stem(), platform) {
             // as a libretro core mGBA's save is `.srm` to Grout, and on its own `.sav`
             Core::Mgba => Some(json!({ "emulator": "mgba_standalone" })),
-            Core::Snes9x | Core::Supafaust => Some(json!({})),
+            // told of no core, Grout takes the save for the `.sav` it is: with Genesis Plus GX
+            // named as the `core` it would look for an `.srm`
+            Core::Snes9x | Core::Supafaust | Core::PceFast | Core::Fceumm | Core::GenesisPlusGx => {
+                Some(json!({}))
+            }
             Core::Gpsp | Core::PcsxRearmed => None,
-            // firmware.toml gives their systems no saves folder, and SLUGS leaves them out
-            Core::PceFast | Core::Fceumm | Core::GenesisPlusGx => None,
         }
     }
 }
