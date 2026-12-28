@@ -60,6 +60,12 @@
   sent stays too, as does any whose saves sync while the save sync is not running, but its DELETE
   row then reads DELETE ANYWAY: that takes the ROM all the same. The save stays on the card, and
   is sent once the game is back on the card and has been played.
+- NES, Mega Drive and PC Engine saves sync with RomM, as Game Boy, GBA and SNES saves do. A save
+  that is on the card already syncs the next time its game is played, or with a sync of every
+  game: it is sent when RomM has none of its game, and is a conflict to settle when RomM has
+  another. A save kept as `.srm` in `Saves/NES`, `Saves/MD` or `Saves/PCE` is copied to the `.sav`
+  the sync goes by and renamed `.srm.old`. Every PC Engine game that is played has a save to send,
+  as the core gives each one a backup memory.
 
 ## omega-zero 1.2.0
 

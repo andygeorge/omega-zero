@@ -37,10 +37,11 @@ const GOING: Duration = Duration::from_secs(60);
 /// Seconds Grout gives one request.
 const API_TIMEOUT: u64 = 10;
 
-/// RomM's names for the systems whose games sync. The Super Famicom has one of its own. A system
-/// firmware.toml lists for installs alone is not among them: Grout takes a game sent for it all
-/// the same, and is asked to fetch no list of its games and to scan none of them.
-pub const SLUGS: [&str; 5] = ["gb", "gbc", "gba", "snes", "sfam"];
+/// RomM's names for the systems whose games sync, each one firmware.toml gives a saves folder. The
+/// Super Famicom and the Famicom have names of their own.
+pub const SLUGS: [&str; 9] = [
+    "gb", "gbc", "gba", "snes", "sfam", "nes", "famicom", "genesis", "tg16",
+];
 
 /// Which save a conflict is settled with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,8 +129,7 @@ pub enum Unsynced {
     Unpaired,
     Offline,
     Skipped,
-    /// The core the game runs on keeps its save as Grout cannot read it, or the saves of its
-    /// system stay on the card.
+    /// The core the game runs on keeps its save as Grout cannot read it.
     Unsupported,
     NotInRomm,
     /// RomM's only save of it is from before it kept them by console.

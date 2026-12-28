@@ -12,9 +12,10 @@
 //! on the card, and the panel says which. So does a sync that is not running on a paired console,
 //! or one that gives no answer in `ANSWER_MS`, as what is owed cannot then be told. Grout reads
 //! the ROM to tell what a save holds, so one sent after its ROM had gone could go up without all
-//! of it. Only a save the sync has on its list is known to be owed: one RomM was never sent, on a
-//! console paired after it was made, is as safe on the card as it was. B gives the asking up;
-//! once the ROM has gone the worker is told, and drops what it kept about the game.
+//! of it. Only a save the sync has on its list is known to be owed: one RomM was never sent, made
+//! before the console was paired or before its system synced, is as safe on the card as it was.
+//! B gives the asking up; once the ROM has gone the worker is told, and drops what it kept about
+//! the game.
 //!
 //! Two of those reasons may be put aside, or a save that RomM will not take, or a sync that will
 //! not start, could keep a game on the card for good: under a save yet to be sent, and under a
