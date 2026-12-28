@@ -20,7 +20,7 @@ One build runs on all of them: omega-zero reads the model from BaseOS at boot an
 | RG35XX SP | 640x480 | Main target, in daily use |
 | RG SP | 720x480 | Supported, not yet retested on hardware |
 | RG34XX SP | 720x480 | Supported; rumble and link play not yet tested |
-| RG34XX | 720x480 | Untested |
+| RG34XX | 720x480 | Supported; rumble and link play not yet tested |
 | RG35XX Plus / 2024, H, Pro | 640x480 | Untested |
 | RG40XX H, RG40XX V | 640x480 | Untested |
 | RG CubeXX | 720x720 | Experimental |
@@ -89,7 +89,7 @@ Two cards and updating are in the site's [install guide](https://oauramos.github
 Two optional files in `Config/` on the card, which outlives an update of omega-zero or of BaseOS:
 
 - `Config/boot.sh` is run with `sh`, as root and in the background, once a boot: to start a VPN, say. What it prints goes to `/run/omega-boot/log`.
-- `Config/authorized_keys` holds SSH public keys, one a line, added at each start to those root may log in with. A key taken out of it stays in `/root/.ssh/authorized_keys` until you take it out there too. Newer versions of BaseOS keep `/root` read-only; with this file on the card, root's home is then the folder `/data/root`, mounted over `/root` at each start.
+- `Config/authorized_keys` holds SSH public keys, one a line, added at each start to those root may log in with. A key taken out of it stays in `/root/.ssh/authorized_keys` until you take it out there too. Newer versions of BaseOS keep `/root` read-only; root's home is then in RAM while this file is on the card, so a key taken out of it is gone after a restart, and so is anything else saved in `/root`.
 
 <img src="site/media/readme/credits.png" width="760" alt="">
 

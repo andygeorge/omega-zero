@@ -8,25 +8,21 @@ set -u
 CONFIG="${OMEGA_ROOT:-/mnt/sdcard}/Config"
 RUN="${AGS_RUN:-/run}"
 SSH_DIR="${AGS_SSH_DIR:-/root/.ssh}"
-DATA="${AGS_DATA:-/data}"
 MOUNTS="${AGS_MOUNTS:-/proc/mounts}"
 
-# Newer versions of BaseOS mount / read-only, and /root has no .ssh there. root's home then
-# becomes a folder on /data, which can be written, mounted over /root until the next boot.
-# Nothing on the system partition changes. With / writable, or the folder mounted already, this
-# does nothing.
+# Newer versions of BaseOS mount / read-only, and /root has no .ssh there. root's home is then a
+# copy of it in RAM, mounted over /root until the next boot, when the keys are added again from
+# the card. It is not kept on /data: a key taken off the card would live on there, and a file
+# open in it would keep /data from being unmounted cleanly at power-off. With / writable, or the
+# copy mounted already, this does nothing.
 writable_home() {
 	home="${SSH_DIR%/*}"
-	kept="$DATA/root"
+	copy="$RUN/omega-root"
 	grep -q '^[^ ]* / [^ ]* ro[, ]' "$MOUNTS" || return 0
 	! grep -qF " $home " "$MOUNTS" || return 0
-	if [ ! -d "$kept" ]; then
-		# what the image keeps in /root goes along; made beside it and renamed, so a power cut
-		# leaves no half of it
-		rm -rf "$kept.new"
-		cp -a "$home" "$kept.new" && mv "$kept.new" "$kept" || return 1
-	fi
-	mount --bind "$kept" "$home"
+	# left by a start whose mount failed
+	rm -rf "$copy"
+	cp -a "$home" "$copy" && mount --bind "$copy" "$home"
 }
 
 # Adds the keys root does not have yet. It never takes one away, so an empty file or a lost

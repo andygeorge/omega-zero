@@ -38,14 +38,17 @@ fail() {
 }
 
 setup() {
-	rm -rf "$TMP/card" "$TMP/run" "$TMP/root" "$TMP/data" "$TMP/mount.log"
-	mkdir -p "$CONFIG" "$TMP/run" "$TMP/root" "$TMP/data"
+	if grep -q ' / ext4 rw' "$MOUNTS" 2>/dev/null; then
+		[ ! -e "$TMP/mount.log" ] || fail "mounted a home with / writable"
+	fi
+	rm -rf "$TMP/card" "$TMP/run" "$TMP/root" "$TMP/mount.log"
+	mkdir -p "$CONFIG" "$TMP/run" "$TMP/root"
 	echo '/dev/root / ext4 rw,relatime,data=ordered 0 0' > "$MOUNTS"
 }
 
 boot() {
 	OMEGA_ROOT="$TMP/card" AGS_RUN="$TMP/run" AGS_SSH_DIR="$SSH" \
-		AGS_DATA="$TMP/data" AGS_MOUNTS="$MOUNTS" sh "$SCRIPT" 2>&1
+		AGS_MOUNTS="$MOUNTS" sh "$SCRIPT" 2>&1
 }
 
 # waits up to five seconds for a file to have something in it
@@ -93,13 +96,13 @@ echo "echo ran > '$TMP/ran'" > "$CONFIG/boot.sh"
 boot | grep -q "could not add the ssh keys" || fail "did not say the keys could not be added"
 wait_for "$TMP/ran" "a failure with the keys kept boot.sh from running"
 
-# BaseOS with a read-only /: root's home moves to /data, with what the image keeps in it
+# BaseOS with a read-only /: root's home is a copy in RAM, with what the image keeps in it
 read_only() {
-	rm -rf "$TMP/root" "$TMP/root.image"
-	mkdir -p "$TMP/root"
+	rm -rf "$TMP/root" "$TMP/root.image" "$TMP/run"
+	mkdir -p "$TMP/root" "$TMP/run"
 	ln -s /data/cache "$TMP/root/.cache"
 	printf '%s\n' 'rootfs / rootfs rw 0 0' '/dev/root / ext4 ro,relatime,data=ordered 0 0' \
-		"/dev/mmcblk0p6 $TMP/data ext4 rw,noatime,data=ordered 0 0" > "$MOUNTS"
+		'/dev/mmcblk0p6 /data ext4 rw,noatime,data=ordered 0 0' > "$MOUNTS"
 }
 setup
 read_only
@@ -107,21 +110,19 @@ read_only
 [ ! -e "$TMP/mount.log" ] || fail "a card with no keys had a home mounted"
 echo 'ssh-ed25519 AAAA one' > "$CONFIG/authorized_keys"
 [ "$(boot)" = "added 1 ssh key(s)" ] || fail "did not add a key with / read-only"
-[ "$(cat "$TMP/mount.log")" = "--bind $TMP/data/root $TMP/root" ] \
+[ "$(cat "$TMP/mount.log")" = "--bind $TMP/run/omega-root $TMP/root" ] \
 	|| fail "wrong mount: [$(cat "$TMP/mount.log")]"
-[ "$(cat "$TMP/data/root/.ssh/authorized_keys")" = "ssh-ed25519 AAAA one" ] \
-	|| fail "the key is not on /data"
+[ "$(cat "$KEYS")" = "ssh-ed25519 AAAA one" ] || fail "the key is not in root's home"
 [ ! -e "$TMP/root.image/.ssh" ] || fail "wrote to the read-only home"
-[ "$(readlink "$TMP/data/root/.cache")" = /data/cache ] || fail "lost what the image keeps in /root"
+[ "$(readlink "$TMP/root/.cache")" = /data/cache ] || fail "lost what the image keeps in /root"
 [ -z "$(boot)" ] || fail "a second start with / read-only said something"
 [ "$(grep -c . "$TMP/mount.log")" = 1 ] || fail "a second start mounted the home again"
 
-# the next boot mounts the same folder, and what root put in it is still there
+# a key changed on the card is the only one after the next boot
 read_only
-echo kept > "$TMP/data/root/.profile"
-[ -z "$(boot)" ] || fail "the next boot added the key again"
-[ "$(cat "$TMP/root/.profile")" = kept ] || fail "the next boot did not keep root's home"
-[ "$(grep -c . "$TMP/mount.log")" = 2 ] || fail "the next boot did not mount the home"
+echo 'ssh-ed25519 BBBB two' > "$CONFIG/authorized_keys"
+[ "$(boot)" = "added 1 ssh key(s)" ] || fail "the next boot did not add the key"
+[ "$(cat "$KEYS")" = "ssh-ed25519 BBBB two" ] || fail "a key taken off the card came back"
 
 setup
 read_only
@@ -130,8 +131,10 @@ echo "echo ran > '$TMP/ran'" > "$CONFIG/boot.sh"
 rm -f "$TMP/ran"
 : > "$TMP/no-mount"
 boot | grep -q "could not add the ssh keys" || fail "did not say the home could not be mounted"
-rm -f "$TMP/no-mount"
 wait_for "$TMP/ran" "a failed mount kept boot.sh from running"
+rm -f "$TMP/no-mount" "$TMP/run/omega-root/.cache"
+[ "$(boot)" = "added 1 ssh key(s)" ] || fail "a start after a failed mount did not add the key"
+[ "$(readlink "$TMP/root/.cache")" = /data/cache ] || fail "a failed mount left a bad copy"
 
 # a daemon that never ends must not hold up the start, and a crash must not start a second one
 setup
