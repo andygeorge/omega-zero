@@ -2,25 +2,26 @@
 
 <p align="center">A Game Boy-centric frontend for Anbernic H700 handhelds running <a href="https://github.com/pvaibhav/BaseOS">BaseOS</a>. It plays GBA, GBC and GB games, and NES, SNES, Mega Drive, PC Engine and PlayStation games too, on a shelf of cartridges and discs that go down into the handheld when you play them.</p>
 
+<p align="center">A fork of <a href="https://github.com/oauramos/omega-zero">oauramos/omega-zero</a> 1.2.0 that adds the NES, the Mega Drive and the PC Engine, <a href="https://github.com/rommapp/romm">RomM</a>, screen looks, more picture sizes, DELETE, and a boot script of your own.</p>
+
 <p align="center">
-<a href="https://oauramos.github.io/omega-zero/"><b>Site</b></a> ·
-<a href="https://github.com/oauramos/omega-zero/releases/latest"><b>Download</b></a> ·
-<a href="https://github.com/oauramos/omega-zero/wiki"><b>Wiki</b></a> ·
-<a href="CHANGELOG.md"><b>Changelog</b></a>
+<a href="https://github.com/andygeorge/omega-zero/releases"><b>Download</b></a> ·
+<a href="CHANGELOG.md"><b>Changelog</b></a> ·
+<a href="https://oauramos.github.io/omega-zero/"><b>Upstream's site</b></a> ·
+<a href="https://github.com/oauramos/omega-zero/wiki"><b>Upstream's wiki</b></a>
 </p>
 
 <img src="site/media/readme/supported-devices.png" width="760" alt="">
 
 ## Supported devices
 
-One build runs on all of them: omega-zero reads the model from BaseOS at boot and lays itself out for its panel.
+One build runs on all of them: omega-zero lays itself out for the panel it finds.
 
 | Device | Panel | Status |
 |---|---|---|
 | RG35XX SP | 640x480 | Main target, in daily use |
 | RG SP | 720x480 | Supported, not yet retested on hardware |
-| RG34XX SP | 720x480 | Supported; rumble and link play not yet tested |
-| RG34XX | 720x480 | Supported; rumble and link play not yet tested |
+| RG34XX SP, RG34XX | 720x480 | Supported; rumble and link play not yet tested |
 | RG35XX Plus / 2024, H, Pro | 640x480 | Untested |
 | RG40XX H, RG40XX V | 640x480 | Untested |
 | RG CubeXX | 720x720 | Experimental |
@@ -32,19 +33,33 @@ Own an untested one? A [device report](https://github.com/oauramos/omega-zero/wi
 
 ## Highlights
 
-- A shelf for each system, modelled low-poly and drawn the way a PlayStation drew 3D, with real label scans: Game Boy carts in their own plastics, NES carts as the grey Game Pak or a Famicom cart in its game's own colour, SNES carts in the American shape for a game from the USA and the Super Famicom's for the rest, Mega Drive carts or the American Genesis's, PC Engine HuCards, pale grey or an American black TurboChip, and PlayStation discs, a game on several discs standing as a stack of them. The one you are on floats and sways; A pulls it down out of the screen into the handheld, and the game comes on like a tube TV. At power-on, an opening in the style of Mega Man X5's boot terminal tells you the handheld's memory, chip and battery, then fades into the shelf.
-- Eight cores: mGBA and gpSP for the GBA and Snes9x and Supafaust for the SNES, chosen per cart; mGBA for the Game Boys; FCEUmm for the NES; Genesis Plus GX for the Mega Drive, A, B and C on Y, B and A; Beetle PCE Fast for the PC Engine; PCSX ReARMed for the PlayStation, with a BIOS of its own built in. GBA fills a 640x480 screen and the PlayStation fills it at 4:3; the NES, SNES, Mega Drive and PC Engine are drawn at twice their size, and Game Boy starts at 3x, L1 and R1 stepping it up to its own 10:9 as tall as the screen, then stretched, and back. On every television's console SELECT+Y goes round integer, 4:3 and stretched.
-- Screen looks on SELECT+X, kept per system: LCD, grid and dot for the Game Boys and the GBA, ported from slot's, and scanlines and CRT for the television's consoles. Screen Filter on SHARP draws none of them. The picture size is kept per system too.
-- A PlayStation game on several discs is one game: DISC, on SELECT+MENU in a game, puts another disc in, and the game resumes with the disc that was in the drive.
-- Resume on boot, save states with a switcher, rewind (not on the PlayStation), fast-forward, and turbo buttons on the Game Boys and the NES.
-- Y on the shelf opens DELETE, which takes a game's ROM off the card and keeps its save, save states and label (not for PlayStation games).
+| System | Folder | Files | Core and its licence |
+|---|---|---|---|
+| Game Boy Advance | `Games/GBA` | `.gba` | [mGBA](https://mgba.io) (MPL-2.0) or [gpSP](https://github.com/libretro/gpsp) (GPL-2.0) |
+| Game Boy, Game Boy Color | `Games/GB`, `Games/GBC` | `.gb`, `.gbc` | mGBA |
+| NES, Famicom | `Games/NES` | `.nes` | [FCEUmm](https://github.com/libretro/libretro-fceumm) (GPL-2.0) |
+| SNES, Super Famicom | `Games/SNES` | `.sfc`, `.smc` | [Snes9x](https://github.com/libretro/snes9x) (non-commercial use only) or [Supafaust](https://github.com/libretro/supafaust) (GPL-2.0) |
+| Mega Drive, Genesis | `Games/MD` | `.md`, `.gen`, `.bin` | [Genesis Plus GX](https://github.com/libretro/Genesis-Plus-GX) (non-commercial use only) |
+| PC Engine (HuCards) | `Games/PCE` | `.pce` | [Beetle PCE Fast](https://github.com/libretro/beetle-pce-fast-libretro) (GPL-2.0) |
+| PlayStation | `Games/PS1` | `.cue` with its `.bin`, `.chd`, `.pbp`, `.m3u` | [PCSX ReARMed](https://github.com/libretro/pcsx_rearmed) (GPL-2.0) |
+
+Where a system has two cores, X on the shelf picks one for each cart.
+
+- A shelf for each system, low-poly and drawn the way a PlayStation drew 3D, with real label scans from ScreenScraper. A game stands as the cart of its region: a Game Pak or a Famicom cart, a SNES or a Super Famicom cart, a Mega Drive or a Genesis cart, a HuCard or a TurboChip. A PlayStation game is its disc, or a stack of them. A pulls the cart down into the handheld, and the game comes on like a tube TV. At power-on, an opening in the style of Mega Man X5's boot terminal tells you the handheld's memory, chip and battery.
+- Picture sizes, kept per system. GBA fills the width of a 640x480 screen. A Game Boy game goes from 3x to its own 10:9 to stretched on L1, and back on R1. SELECT+Y takes the other systems round integer, 4:3 and stretched.
+- Screen looks on SELECT+X, kept per system: LCD, grid and dot for the Game Boys and the GBA, ported from slot's, and scanlines and CRT for the rest. Screen Filter on SHARP, in Settings, draws none of them and no LCD mask.
+- In a game, SELECT+Up and Down set the brightness, and SELECT+Left and Right the blue light filter, which warms the picture in nine steps.
+- Resume on boot, save states, rewind (not on the PlayStation), fast-forward, and turbo on held X and Y for the Game Boys, the GBA and the NES.
+- The Mega Drive's A, B and C are on Y, B and A, and a six-button game's X, Y and Z on L1, X and R1.
+- DISC, on SELECT+MENU in a PlayStation game, puts another disc in. The game resumes with the disc that was in the drive.
+- RomM, on X in Settings: type your server's address and pair with the code or the QR code shown. A game sent from RomM goes onto the card and the shelf. Saves sync, but not for the PlayStation or a GBA game on gpSP: a save is fetched when its game goes in from the shelf, sent when the game comes out or the console sleeps or goes off, and kept for later when RomM cannot be reached. A save changed in both places is yours to settle. Save states do not sync.
+- Y on the shelf opens DELETE: a game's ROM goes off the card, and its save, save states and label stay. Not for PlayStation games, nor for the last two games of a console not paired with RomM.
 - Link play between two handhelds over Wi-Fi, for Game Boy and GBA games: Pokémon trades, Advance Wars, Mario Kart and Tetris.
-- Settings on START, in windows in the style of Mega Man Zero's menus that slide from screen to screen, over a background that keeps moving: CONFIGS (Fast Forward, Fast Forward Sound, Colour Correction, Screen Filter, Rumble, Labels) and GENERAL (Date & Time, Network, Bluetooth, Theme, About).
-- A tap of SELECT opens CONTROLS: what every button does, on the shelf and in a game, on one panel.
-- Network: home Wi-Fi, network time, and SSH and SFTP, each ON or OFF. Y on one opens its panel: SSH's shows the login and root's own random password. Labels are fetched from ScreenScraper, one for each disc of a PlayStation game.
-- Bluetooth, on handhelds that have it: pair a device and connect it, or forget it. Game sound and gamepads over Bluetooth are still to come.
-- Theme: the background's pattern, its motion and its colour, which the menus and both bars take (Night is grey, Amber is Mega Man Zero's own), and the bottom bar's font, Bold or Thin.
-- A pixel font, a top bar with the radios, clock and battery, and a bottom bar with the buttons.
+- Settings on START, in sliding windows in the style of Mega Man Zero's menus: CONFIGS (Fast Forward, Fast Forward Sound, Colour Correction, Screen Filter, Rumble, Labels) and GENERAL (Date & Time, Network, Bluetooth, Theme, About). A tap of SELECT opens CONTROLS, every button on one panel.
+- Network: home Wi-Fi, network time, and SSH and SFTP, each ON or OFF. SSH's panel, on Y, shows the login and root's random password.
+- Bluetooth, on handhelds that have it: pair, connect or forget a device. Game sound and gamepads over it are still to come.
+- Theme: the background's pattern, motion and colour, which the menus take, and the bottom bar's font.
+- The power light is dark in a game, the red of a low battery aside. To keep it lit, set `play_light=1` in `Config/omega-zero.state` with the console off.
 
 <img src="site/media/readme/screens.png" width="760" alt="">
 
@@ -52,7 +67,7 @@ Own an untested one? A [device report](https://github.com/oauramos/omega-zero/wi
 
 <p align="center">
 <a href="https://oauramos.github.io/omega-zero/"><img src="site/media/loops/lid.webp" width="640" alt="An RG35XX SP drawn in 3D, its lid open on the shelf of carts, Emerald in the middle"></a>
-<br><sub>The RG35XX SP in 3D, drawn the way a PlayStation drew it, with omega-zero's own screens on it: the loops play on the <a href="https://oauramos.github.io/omega-zero/">site</a></sub>
+<br><sub>The RG35XX SP in 3D, with omega-zero's own screens on it: the loops play on upstream's <a href="https://oauramos.github.io/omega-zero/">site</a></sub>
 </p>
 
 <p align="center">
@@ -78,29 +93,30 @@ Own an untested one? A [device report](https://github.com/oauramos/omega-zero/wi
 ## Quick start
 
 1. Write the [BaseOS image](https://github.com/pvaibhav/BaseOS/releases/latest) for your model to a microSD card, put it in **SD1** and boot once.
-2. Copy the contents of the [latest release](https://github.com/oauramos/omega-zero/releases/latest) to the root of that card.
-3. Put your games in `Games/GBA`, `Games/GB`, `Games/GBC`, `Games/NES`, `Games/SNES`, `Games/MD`, `Games/PCE` and `Games/PS1`. An NES game is a `.nes`, a Mega Drive game a `.md`, `.gen` or `.bin`, a PC Engine game a `.pce`. A PlayStation game is a `.cue` with its `.bin`, a `.chd`, a `.pbp` or an `.m3u`; a real PlayStation BIOS, such as `scph5501.bin`, is used from `BIOS/` when it is there.
+2. Unzip the newest [release](https://github.com/andygeorge/omega-zero/releases) and copy the contents of its folder to the root of that card.
+3. Put your games in the folders of the table above. The PlayStation needs no BIOS; a real one, such as `scph5501.bin`, is used from `BIOS/` when it is there.
 4. Boot. On the shelf, START opens Settings and a tap of SELECT shows every button.
 
-Two cards and updating are in the site's [install guide](https://oauramos.github.io/omega-zero/#install); controls and everything else are in the [wiki](https://github.com/oauramos/omega-zero/wiki).
+Two cards and updating are in upstream's [install guide](https://oauramos.github.io/omega-zero/#install), and the controls in its [wiki](https://github.com/oauramos/omega-zero/wiki); both are written for its 1.2.0.
 
 ### Your own boot script and SSH keys
 
 Two optional files in `Config/` on the card, which outlives an update of omega-zero or of BaseOS:
 
 - `Config/boot.sh` is run with `sh`, as root and in the background, once a boot: to start a VPN, say. What it prints goes to `/run/omega-boot/log`.
-- `Config/authorized_keys` holds SSH public keys, one a line, added at each start to those root may log in with. A key taken out of it stays in `/root/.ssh/authorized_keys` until you take it out there too. Newer versions of BaseOS keep `/root` read-only; root's home is then in RAM while this file is on the card, so a key taken out of it is gone after a restart, and so is anything else saved in `/root`.
+- `Config/authorized_keys` holds SSH public keys, one a line, added at each start to those root may log in with. A key removed from it stays in `/root/.ssh/authorized_keys` until you remove it there too. Where BaseOS keeps `/` read-only, root's home is in RAM: a restart drops the removed key, and anything else saved in `/root`.
 
 <img src="site/media/readme/credits.png" width="760" alt="">
 
 ## Credits and licence
 
-omega-zero is made by **Otávio ([@oauramos](https://github.com/oauramos))**.
+omega-zero is made by **Otávio ([@oauramos](https://github.com/oauramos))**. This fork is kept by [@andygeorge](https://github.com/andygeorge).
 
 - Based on [slot](https://github.com/BrandonKowalski/slot) by [Brandon T. Kowalski](https://github.com/BrandonKowalski) (GPL-3.0). The code that hosts the cores, with their saves, sound and input, is still largely his.
 - [BaseOS](https://github.com/pvaibhav/BaseOS) by pvaibhav.
-- Emulation by [mGBA](https://mgba.io) (MPL-2.0) and [gpSP](https://github.com/libretro/gpsp) (GPL-2.0) for the Game Boys; [FCEUmm](https://github.com/libretro/libretro-fceumm) (GPL-2.0) for the NES; [Snes9x](https://github.com/libretro/snes9x) (free for non-commercial use only) and [Supafaust](https://github.com/libretro/supafaust), Mednafen's snes_faust (GPL-2.0), for the SNES; [Beetle PCE Fast](https://github.com/libretro/beetle-pce-fast-libretro), Mednafen's pce_fast (GPL-2.0), for the PC Engine; [Genesis Plus GX](https://github.com/libretro/Genesis-Plus-GX) (free for non-commercial use only) for the Mega Drive; and [PCSX ReARMed](https://github.com/libretro/pcsx_rearmed) (GPL-2.0) for the PlayStation. Their licences and patches, and the source of all but mGBA, ship in `System/licenses/`.
+- The cores are those of the table above; Supafaust and Beetle PCE Fast are Mednafen's snes_faust and pce_fast. Their licences and patches, and the source of all but mGBA, ship in `System/licenses/`.
 - Type is [Pixel Code](https://github.com/qwerasd205/PixelCode) by Qwerasd (SIL OFL 1.1); every icon is drawn as pixel art. The LCD mask is derived from GigaHerz's LCD3x.
+- RomM is reached through [Grout](https://github.com/rommapp/grout)'s library (MIT), which holds [argosy-sigil](https://github.com/rommapp/argosy-sigil) (MPL-2.0); their licences ship in `System/licenses/` too.
 - Cart labels come from [ScreenScraper](https://www.screenscraper.fr), fetched with your own account.
 
 omega-zero is licensed under the GPL-3.0-or-later; see [LICENSE](LICENSE). It began in October 2026 as a modified version of slot. It is written with Claude, and reviewed and tested by its maintainer. The site and these pictures are drawn with its UI kit, [`assets/ui`](assets/ui).
