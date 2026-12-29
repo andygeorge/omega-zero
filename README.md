@@ -15,7 +15,7 @@
 
 What's been added in this fork (see [changelog](CHANGELOG.md) for more detail):
 
-- RomM support: remote "Install on device" and save sync support
+- RomM support: remote "Install on device", save sync support, and a ScreenScraper fallback for cartridge art
 - additional systems: NES (FCEUmm), Genesis/Mega Drive (Genesis Plus GX), and PC Engine (Beetle PCE Fast)
 - in-game filter switching (SELECT+X): LCD, grid, dot for GB/GBC/GBA; scanlines and CRT for the rest
 - in-game resolution/ratio switch per system: integer, 4:3 and stretched on SELECT+Y, and a 10:9 size for Game Boy games
