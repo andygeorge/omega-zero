@@ -1,5 +1,8 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
 
 use omega_power::{
     motor_change, motor_pin, rumble_node, Battery, Charge, DevicePlatform, LedState, Platform,
@@ -320,6 +323,103 @@ fn a_tree_with_no_led_is_a_silent_no_op() {
     assert!(!d.path().join("class/leds").exists());
 }
 
+/// A tree with the PMIC's two lights, as an H700 has, and the folder `led.sh` keeps its
+/// files in.
+fn pmic_lights() -> (TempDir, TempDir, DevicePlatform) {
+    let d = sysfs("255", "87");
+    let psy = d.path().join("class/power_supply/axp2202-battery");
+    fs::write(psy.join("work_led"), "1\n").unwrap();
+    fs::write(psy.join("lowpwr_led"), "0\n").unwrap();
+    let run = tempfile::tempdir().unwrap();
+    let p = DevicePlatform::probe_in(d.path(), run.path(), PathBuf::from("/mnt/sdcard"));
+    (d, run, p)
+}
+
+fn pmic(d: &TempDir, light: &str) -> String {
+    fs::read_to_string(
+        d.path()
+            .join("class/power_supply/axp2202-battery")
+            .join(light),
+    )
+    .unwrap()
+    .trim()
+    .to_string()
+}
+
+#[test]
+fn a_hold_darkens_the_pmics_green_light_and_leaves_the_flag_for_led_sh() {
+    let (d, run, mut p) = pmic_lights();
+    p.set_led_hold(true);
+    assert_eq!(pmic(&d, "work_led"), "0");
+    assert!(
+        run.path().join("omega-led.hold").is_file(),
+        "with no flag, led.sh lights it again within half a minute"
+    );
+    p.set_led_hold(false);
+    assert_eq!(pmic(&d, "work_led"), "1");
+    assert!(!run.path().join("omega-led.hold").exists());
+}
+
+#[test]
+fn a_hold_does_not_touch_the_low_battery_light() {
+    let (d, _run, mut p) = pmic_lights();
+    fs::write(
+        d.path()
+            .join("class/power_supply/axp2202-battery/lowpwr_led"),
+        "1\n",
+    )
+    .unwrap();
+    p.set_led_hold(true);
+    assert_eq!(pmic(&d, "lowpwr_led"), "1");
+    p.set_led_hold(false);
+    assert_eq!(pmic(&d, "lowpwr_led"), "1");
+}
+
+#[test]
+fn a_hold_let_go_on_a_low_battery_leaves_the_green_light_to_led_sh() {
+    let (d, run, mut p) = pmic_lights();
+    p.set_led_hold(true);
+    fs::write(run.path().join("omega-led.state"), "red\n").unwrap();
+    p.set_led_hold(false);
+    assert_eq!(
+        pmic(&d, "work_led"),
+        "0",
+        "green was lit beside the red that led.sh chose"
+    );
+    assert!(!run.path().join("omega-led.hold").exists());
+}
+
+#[test]
+fn a_hold_on_a_tree_with_no_light_makes_no_flag() {
+    let d = sysfs("255", "87");
+    let run = tempfile::tempdir().unwrap();
+    let mut p = DevicePlatform::probe_in(d.path(), run.path(), PathBuf::from("/mnt/sdcard"));
+    p.set_led_hold(true);
+    assert!(!run.path().join("omega-led.hold").exists());
+}
+
+#[test]
+fn a_hold_darkens_a_class_led_but_for_a_low_battery() {
+    let d = sysfs("255", "87");
+    leds(
+        &d,
+        "power",
+        &[("multi_intensity", "0 0 0"), ("brightness", "0")],
+    );
+    let mut p = platform(&d);
+    p.set_led(LedState::Running);
+    let green = read(&d, "power/multi_intensity");
+    p.set_led_hold(true);
+    assert_eq!(read(&d, "power/multi_intensity"), "0 0 0");
+    p.set_led(LedState::Charging);
+    assert_eq!(read(&d, "power/multi_intensity"), "0 0 0");
+    p.set_led(LedState::Low);
+    assert_eq!(read(&d, "power/multi_intensity"), "255 0 0");
+    p.set_led(LedState::Running);
+    p.set_led_hold(false);
+    assert_eq!(read(&d, "power/multi_intensity"), green);
+}
+
 #[test]
 fn relinking_adb_rebinds_the_gadget_to_the_controller() {
     let d = tempfile::tempdir().unwrap();
@@ -368,4 +468,71 @@ fn headphones_follow_the_detection_pin() {
     assert!(platform(&d).headphones());
     with_jack(&d, "lo");
     assert!(!platform(&d).headphones());
+}
+
+#[test]
+fn a_hold_darkens_a_mono_led_and_lights_it_again() {
+    let d = sysfs("255", "87");
+    leds(
+        &d,
+        "power",
+        &[("brightness", "0"), ("max_brightness", "255")],
+    );
+    let mut p = platform(&d);
+    p.set_led(LedState::Running);
+    p.set_led_hold(true);
+    assert_eq!(read(&d, "power/brightness"), "0");
+    p.set_led_hold(false);
+    assert_eq!(read(&d, "power/brightness"), "255");
+}
+
+/// The scripts name these files on their own, and `test-led.sh` puts others in their place.
+#[test]
+fn the_scripts_on_the_card_look_for_the_files_the_platform_uses() {
+    let system = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../card/System");
+    let led = fs::read_to_string(system.join("led.sh")).unwrap();
+    assert!(led.contains(":-/run/omega-led.hold}"), "led.sh's hold");
+    assert!(led.contains(":-/run/omega-led.state}"), "led.sh's colour");
+    let launch = fs::read_to_string(system.join("launch_frontend.sh")).unwrap();
+    assert!(launch.contains("$RUN/omega-led.hold"), "the stale hold");
+}
+
+/// Puts a pipe in place of `work_led`: a write to it waits until something reads it, so what
+/// is there meanwhile was done before the light was touched.
+fn stall_work_led(d: &TempDir) -> PathBuf {
+    let light = d.path().join("class/power_supply/axp2202-battery/work_led");
+    fs::remove_file(&light).unwrap();
+    let made = Command::new("mkfifo").arg(&light).status().unwrap();
+    assert!(made.success());
+    light
+}
+
+/// Waits up to five seconds for `flag` to be there, or gone.
+fn flag_becomes(flag: &Path, there: bool) -> bool {
+    for _ in 0..500 {
+        if flag.exists() == there {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+fn the_flag_changes_before_the_light_does() {
+    for hold in [true, false] {
+        let (d, run, mut p) = pmic_lights();
+        let flag = run.path().join("omega-led.hold");
+        if !hold {
+            p.set_led_hold(true);
+        }
+        let light = stall_work_led(&d);
+        let writer = thread::spawn(move || p.set_led_hold(hold));
+        let flag_first = flag_becomes(&flag, hold);
+        // Open both ways, the pipe has a reader and does not wait for a writer.
+        let pipe = fs::File::options().read(true).write(true).open(&light);
+        writer.join().unwrap();
+        drop(pipe);
+        assert!(flag_first, "hold {hold}: led.sh could undo the light");
+    }
 }

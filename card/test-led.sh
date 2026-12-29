@@ -9,6 +9,7 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 PSY="$TMP/psy"
 mkdir -p "$PSY"
 STATE="$TMP/state"
+HOLD="$TMP/hold"
 
 gauge() {
 	printf '%s\n' "$1" > "$PSY/capacity"
@@ -16,7 +17,7 @@ gauge() {
 }
 
 led() {
-	AGS_PSY="$PSY" AGS_LED_STATE="$STATE" sh "$SCRIPT" "$@"
+	AGS_PSY="$PSY" AGS_LED_STATE="$STATE" AGS_LED_HOLD="$HOLD" sh "$SCRIPT" "$@"
 }
 
 lights() {
@@ -89,6 +90,32 @@ printf '0\n' > "$PSY/work_led"
 printf '0\n' > "$PSY/lowpwr_led"
 led once
 expect "1/0" "" "the light is re-asserted after being darkened externally"
+
+gauge 80 Discharging
+led once
+expect "1/0" "" "healthy, before a game"
+: > "$HOLD"
+led once
+expect "0/0" "" "a game in play holds the green light dark"
+if [ "$(cat "$STATE")" != green ]; then
+	echo "a held light forgot its colour: $(cat "$STATE")" >&2
+	exit 1
+fi
+gauge 3 Charging
+led once
+expect "0/0" "" "a game in play holds the light dark on a charger too"
+gauge 15 Discharging
+led once
+expect "0/1" "" "a low battery shows red through the hold"
+gauge 17 Discharging
+led once
+expect "0/1" "" "a held light forgot it was red inside the hysteresis band"
+gauge 80 Discharging
+led once
+expect "0/0" "" "back above the band, the hold is dark again"
+rm -f "$HOLD"
+led once
+expect "1/0" "" "the light is back when the game is out"
 
 if led bogus 2>/dev/null; then
 	echo "an unknown subcommand exited 0" >&2

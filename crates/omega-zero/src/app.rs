@@ -377,6 +377,9 @@ pub struct App {
     pub(crate) headphones_at: Millis,
     pub(crate) battery: Option<Battery>,
     pub(crate) last_led: Option<LedState>,
+    /// Whether the platform was last told to hold the power light dark; `None` before it was
+    /// told anything.
+    pub(crate) last_led_hold: Option<bool>,
     pub(crate) powering_off: bool,
     pub(crate) radio: Box<dyn RadioJobs>,
     pub(crate) wifi: Wifi,
@@ -553,6 +556,7 @@ impl App {
             headphones_at: 0,
             battery: None,
             last_led: None,
+            last_led_hold: None,
             powering_off: false,
         }
     }
@@ -1119,6 +1123,7 @@ impl App {
         self.battery_at = self.now();
         self.charge_at = self.now();
         self.last_led = None;
+        self.last_led_hold = None;
     }
 
     pub fn set_rumble(&mut self, strength: u16) {
@@ -2099,6 +2104,7 @@ impl App {
             let state = self.led_state();
             self.set_led(state);
         }
+        self.sync_led_hold();
         if let Some(GameMenu::Linked {
             since,
             opened: false,
@@ -2118,6 +2124,27 @@ impl App {
             if self.now().saturating_sub(at) >= LINK_LOST_MS {
                 self.end_link();
             }
+        }
+    }
+
+    /// The power light is to be dark: a game is in play, and the player wants no light then.
+    /// The POWER menu and the link's screens are drawn over a game in play and leave it dark.
+    /// Asleep, the light is the one sign of a console that is still on, and on the way down the
+    /// PMIC's light is the sign that it is not off yet, so neither holds it.
+    pub fn led_held(&self) -> bool {
+        !self.state.play_light
+            && matches!(self.phase, Phase::Playing { .. })
+            && !self.shutting_down()
+    }
+
+    fn sync_led_hold(&mut self) {
+        let hold = self.led_held();
+        if self.last_led_hold == Some(hold) {
+            return;
+        }
+        if let Some(power) = self.power.as_mut() {
+            self.last_led_hold = Some(hold);
+            power.set_led_hold(hold);
         }
     }
 

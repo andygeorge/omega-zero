@@ -42,6 +42,10 @@ impl Power {
         self.platform.set_led(state)
     }
 
+    pub fn set_led_hold(&mut self, hold: bool) {
+        self.platform.set_led_hold(hold);
+    }
+
     pub fn set_rumble(&mut self, strength: u16) {
         self.platform.set_rumble(strength);
     }

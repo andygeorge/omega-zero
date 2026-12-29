@@ -14,6 +14,13 @@ const DEV_INPUT: &str = "/dev/input";
 
 const RUN_DIR: &str = "/run";
 
+/// The file that tells `card/System/led.sh` to keep its green light dark. That script owns the
+/// PMIC's lights and writes them again every half minute, so a hold must be one it can see.
+const LED_HOLD: &str = "omega-led.hold";
+
+/// Where `led.sh` keeps the colour it last chose, `green` or `red`.
+const LED_COLOUR: &str = "omega-led.state";
+
 pub fn uptime_seconds(s: &str) -> Option<String> {
     let first = s.split_whitespace().next()?;
     if !first.chars().all(|c| c.is_ascii_digit() || c == '.') {
@@ -80,6 +87,13 @@ pub struct DevicePlatform {
     rtc: Option<PathBuf>,
     motor: Option<Motor>,
     led: Option<Led>,
+    /// The PMIC's lights, which `led.sh` drives: the folder with `work_led` in it.
+    pmic_led: Option<PathBuf>,
+    /// Where `led.sh` looks for the hold.
+    run: PathBuf,
+    /// What `set_led` was last asked for, to show again when a hold lets go.
+    led_state: Option<LedState>,
+    led_hold: bool,
 }
 
 impl DevicePlatform {
@@ -88,6 +102,11 @@ impl DevicePlatform {
     }
 
     pub fn probe(sysfs: &Path, root: PathBuf) -> Self {
+        DevicePlatform::probe_in(sysfs, Path::new(RUN_DIR), root)
+    }
+
+    /// `probe`, with `run` in place of `/run` for the files shared with `led.sh`.
+    pub fn probe_in(sysfs: &Path, run: &Path, root: PathBuf) -> Self {
         let class = first_dir(&sysfs.join("class/backlight"), |d| {
             d.join("brightness").is_file()
         });
@@ -118,6 +137,9 @@ impl DevicePlatform {
                 Led::Mono { dir, max }
             }
         });
+        let pmic_led = first_dir(&sysfs.join("class/power_supply"), |d| {
+            d.join("work_led").is_file()
+        });
         DevicePlatform {
             root,
             sysfs: sysfs.to_path_buf(),
@@ -127,6 +149,39 @@ impl DevicePlatform {
             rtc,
             motor,
             led,
+            pmic_led,
+            run: run.to_path_buf(),
+            led_state: None,
+            led_hold: false,
+        }
+    }
+
+    /// Writes `state` to the light in `/sys/class/leds`; under a hold all but `Low` are dark.
+    fn write_led(&self, state: LedState) {
+        let Some(led) = &self.led else {
+            return;
+        };
+        let state = match state {
+            LedState::Low => LedState::Low,
+            _ if self.led_hold => LedState::Off,
+            lit => lit,
+        };
+        match led {
+            Led::Multi(dir) => {
+                let (r, g, b) = match state {
+                    LedState::Off => (0, 0, 0),
+                    LedState::Running | LedState::Charged => (0, 255, 0),
+                    LedState::Low => (255, 0, 0),
+                    LedState::Charging => (255, 140, 0),
+                };
+                let _ = fs::write(dir.join("multi_intensity"), format!("{r} {g} {b}\n"));
+                let _ = fs::write(dir.join("brightness"), "255\n");
+            }
+            Led::Mono { dir, max } => {
+                let on = !matches!(state, LedState::Off | LedState::Low);
+                let value = if on { *max } else { 0 };
+                let _ = fs::write(dir.join("brightness"), format!("{value}\n"));
+            }
         }
     }
 
@@ -565,25 +620,33 @@ impl Platform for DevicePlatform {
     }
 
     fn set_led(&mut self, state: LedState) {
-        let Some(led) = &self.led else {
-            return;
-        };
-        match led {
-            Led::Multi(dir) => {
-                let (r, g, b) = match state {
-                    LedState::Off => (0, 0, 0),
-                    LedState::Running | LedState::Charged => (0, 255, 0),
-                    LedState::Low => (255, 0, 0),
-                    LedState::Charging => (255, 140, 0),
-                };
-                let _ = fs::write(dir.join("multi_intensity"), format!("{r} {g} {b}\n"));
-                let _ = fs::write(dir.join("brightness"), "255\n");
+        self.led_state = Some(state);
+        self.write_led(state);
+    }
+
+    fn set_led_hold(&mut self, hold: bool) {
+        self.led_hold = hold;
+        if let Some(dir) = &self.pmic_led {
+            // The flag goes first, so that a pass of led.sh that starts after it keeps the hold.
+            // A pass caught half way can undo this write; its next one puts that right.
+            let flag = self.run.join(LED_HOLD);
+            if hold {
+                if let Err(e) = fs::write(&flag, "") {
+                    eprintln!("omega-zero: {}: {e}", flag.display());
+                }
+                let _ = fs::write(dir.join("work_led"), "0\n");
+            } else {
+                let _ = fs::remove_file(&flag);
+                // On red, led.sh has the green light off, and only it knows when to change.
+                let red = fs::read_to_string(self.run.join(LED_COLOUR))
+                    .is_ok_and(|colour| colour.trim() == "red");
+                if !red {
+                    let _ = fs::write(dir.join("work_led"), "1\n");
+                }
             }
-            Led::Mono { dir, max } => {
-                let on = !matches!(state, LedState::Off | LedState::Low);
-                let value = if on { *max } else { 0 };
-                let _ = fs::write(dir.join("brightness"), format!("{value}\n"));
-            }
+        }
+        if let Some(state) = self.led_state {
+            self.write_led(state);
         }
     }
 
