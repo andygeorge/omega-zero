@@ -335,7 +335,8 @@ impl Frontend {
         compositor.set_still_view(screen.still);
         let picture = crate::video_mode::picture_rect(platform, screen.view);
         let overlay = self.overlay(platform, picture, compositor);
-        let bezel = self.bezel(platform, screen.bands, picture, overlay, compositor);
+        let rimmed = crate::video_mode::rimmed_rect(picture, screen.view.rect);
+        let bezel = self.bezel(platform, screen.bands, rimmed, overlay, compositor);
         compositor.set_bezel(bezel);
         compositor.begin_frame();
         if let Some(frame) = frame {
@@ -436,12 +437,13 @@ impl Frontend {
     }
 
     /// The console's body for the bands the picture leaves, rimmed in black where they meet
-    /// it, with its wordmark printed on the deepest band that runs the width of the canvas.
+    /// `rimmed`, the picture and the black beside it, with its wordmark printed on the deepest
+    /// band that runs the width of the canvas.
     fn bezel(
         &mut self,
         platform: omega_store::Platform,
         bands: Vec<[f32; 4]>,
-        picture: [f32; 4],
+        rimmed: [f32; 4],
         overlay: Option<TexId>,
         compositor: &mut Compositor,
     ) -> Option<Bezel> {
@@ -457,13 +459,13 @@ impl Frontend {
         if bands.is_empty() {
             return None;
         }
-        let rims = bands.iter().filter_map(|b| rim(*b, picture).1).collect();
+        let rims = bands.iter().filter_map(|b| rim(*b, rimmed).1).collect();
         let printed = bands
             .iter()
             .copied()
             .filter(|b| b[2] >= out_w() as f32)
             .max_by(|a, b| a[3].total_cmp(&b[3]))
-            .map(|b| rim(b, picture).0);
+            .map(|b| rim(b, rimmed).0);
         let marks = printed
             .and_then(|band| {
                 let m = self.bezel_mark(platform, mark_height(band[3]), compositor)?;

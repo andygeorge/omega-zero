@@ -2026,6 +2026,15 @@ mod tests {
             &[100u8, 50, 100 ^ 50],
             "the picture was blanked or moved where a duplicate should have kept it"
         );
+        // the 3x and 10:9 sizes show this border beside the picture, as the screen's black
+        for (x, y) in [(0, 0), (39, 80), (200, 80), (120, 7), (120, 152)] {
+            let dark = (y * GBA_W as usize + x) * 4;
+            assert_eq!(
+                &kept[dark..dark + 3],
+                &[0u8, 0, 0],
+                "the border round the picture is not black at {x},{y}"
+            );
+        }
     }
 
     fn shown(host: &Host) -> (u32, u32, Vec<u8>) {
