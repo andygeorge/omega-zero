@@ -8,6 +8,8 @@ log() {
 	echo "$(date '+%H:%M:%S') $*" >> "$SD/omega-zero-session.log" 2>/dev/null
 }
 
+# A frontend that died in a game left its hold on the light.
+rm -f "$RUN/omega-led.hold"
 pid="$(cat "$RUN/omega-led.pid" 2>/dev/null)"
 if [ -z "$pid" ] || [ ! -d "/proc/$pid" ]; then
 	sh "$SYS/led.sh" once

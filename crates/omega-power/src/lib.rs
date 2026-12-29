@@ -53,6 +53,10 @@ pub trait Platform: Send {
     fn set_clock(&mut self, secs: i64);
     fn set_rumble(&mut self, strength: u16);
 
+    /// Holds the power light dark, or lets it go: a low battery's light shows through a hold.
+    /// A platform with no light to hold does nothing.
+    fn set_led_hold(&mut self, _hold: bool) {}
+
     fn relink_adb(&mut self) -> bool {
         false
     }

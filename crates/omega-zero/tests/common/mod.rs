@@ -330,6 +330,7 @@ pub struct StubPlatform {
     percent: Arc<AtomicU8>,
     led: Arc<AtomicU8>,
     led_writes: Arc<AtomicUsize>,
+    led_holds: Arc<Mutex<Vec<bool>>>,
     headphones: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -407,6 +408,7 @@ fn rig_with_led(
         percent: percent.clone(),
         led: led.clone(),
         led_writes: led_writes.clone(),
+        led_holds: Arc::default(),
         headphones: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     (
@@ -468,6 +470,10 @@ impl Platform for StubPlatform {
         self.led_writes.fetch_add(1, Ordering::Relaxed);
     }
 
+    fn set_led_hold(&mut self, hold: bool) {
+        self.led_holds.lock().unwrap().push(hold);
+    }
+
     fn restart(&mut self) -> ! {
         panic!("the stub platform never powers off")
     }
@@ -521,6 +527,7 @@ pub fn app_playing_with_jack(root: &Path, stem: &str) -> (App, Arc<std::sync::at
         percent: Arc::new(AtomicU8::new(50)),
         led: Arc::new(AtomicU8::new(u8::MAX)),
         led_writes: Arc::new(AtomicUsize::new(0)),
+        led_holds: Arc::default(),
         headphones: jack.clone(),
     };
     a.set_power(Power::new(Box::new(platform), Duration::from_secs(300)));
@@ -550,6 +557,52 @@ pub fn app_playing_with_led(
         rig_with_led(root, Duration::from_secs(60), 0, 1, 50);
     a.set_power(power);
     (a, charge, percent, led, led_writes)
+}
+
+/// A game in play on a platform that keeps each hold of the power light it is told, in order;
+/// its battery is at `percent` and discharging. `play_light` is the player's setting.
+pub fn app_playing_with_led_hold(
+    root: &Path,
+    stem: &str,
+    play_light: bool,
+    percent: u8,
+) -> (App, Arc<Mutex<Vec<bool>>>, Arc<AtomicU8>) {
+    let mut a = seated(
+        root,
+        StubSnapshot::boxed(),
+        AppState {
+            cart: Some(stem.to_string()),
+            clock_set: true,
+            utc_offset_min: 0,
+            play_light,
+            ..Default::default()
+        },
+    );
+    let (power, holds, led) = power_with_led_hold(root, percent);
+    a.set_power(power);
+    (a, holds, led)
+}
+
+/// A platform on a battery at `percent`, with the holds and the light state it is told.
+pub fn power_with_led_hold(
+    root: &Path,
+    percent: u8,
+) -> (Power, Arc<Mutex<Vec<bool>>>, Arc<AtomicU8>) {
+    let holds: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let led = Arc::new(AtomicU8::new(u8::MAX));
+    let platform = StubPlatform {
+        backlight: Arc::new(AtomicU8::new(0)),
+        root: root.to_path_buf(),
+        clock: Clock::at(CLOCK_IS_SET),
+        charge: Arc::new(AtomicU8::new(1)),
+        percent: Arc::new(AtomicU8::new(percent)),
+        led: led.clone(),
+        led_writes: Arc::new(AtomicUsize::new(0)),
+        led_holds: holds.clone(),
+        headphones: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    let power = Power::new(Box::new(platform), Duration::from_secs(300));
+    (power, holds, led)
 }
 
 pub fn app_in_switcher(root: &Path, stem: &str) -> App {

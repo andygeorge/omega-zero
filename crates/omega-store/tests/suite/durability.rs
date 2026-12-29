@@ -199,6 +199,7 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
             clock_set: true,
             utc_offset_min: -300,
             rumble: true,
+            play_light: false,
             ff_speed: FF_SPEED_DEFAULT,
             ff_sound: false,
             colour_correction: false,
@@ -292,6 +293,8 @@ fn an_out_of_range_setting_falls_back_to_its_default() {
         "screen_filter=crt\n",
         "wifi=2\n",
         "wifi=on\n",
+        "play_light=2\n",
+        "play_light=on\n",
         "ff_speed=5\n",
         "ff_speed=7\n",
         "ff_speed=8\n",
@@ -310,7 +313,8 @@ fn an_out_of_range_setting_falls_back_to_its_default() {
                 s.ff_sound,
                 s.colour_correction,
                 s.screen_filter,
-                s.wifi
+                s.wifi,
+                s.play_light
             ),
             (
                 true,
@@ -318,6 +322,7 @@ fn an_out_of_range_setting_falls_back_to_its_default() {
                 false,
                 false,
                 ScreenFilter::Lcd,
+                false,
                 false
             ),
             "accepted {bad:?}"
@@ -608,4 +613,19 @@ fn a_font_the_reader_does_not_know_or_never_saw_is_bold() {
         );
     }
     assert_eq!(AppState::default().font, Font::Bold);
+}
+
+#[test]
+fn the_power_light_in_play_is_off_until_it_is_asked_for_and_then_kept() {
+    let d = tmp_root();
+    assert!(!AppState::default().play_light, "boots lit in play");
+    let s = AppState {
+        clock_set: true,
+        play_light: true,
+        ..AppState::default()
+    };
+    write_app_state(d.path(), &s).unwrap();
+    assert_eq!(read_app_state(d.path()), s);
+    let text = std::fs::read_to_string(d.path().join("Config/omega-zero.state")).unwrap();
+    assert!(text.lines().any(|l| l == "play_light=1"), "{text}");
 }

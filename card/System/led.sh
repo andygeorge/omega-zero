@@ -4,6 +4,8 @@ set -u
 PSY="${AGS_PSY:-/sys/class/power_supply/axp2202-battery}"
 STATE="${AGS_LED_STATE:-/run/omega-led.state}"
 INTERVAL="${AGS_LED_INTERVAL:-30}"
+# omega-zero makes this file while a game is in play and the player wants no light then.
+HOLD="${AGS_LED_HOLD:-/run/omega-led.hold}"
 
 LOW="${AGS_LED_LOW:-15}"
 CLEAR="${AGS_LED_CLEAR:-20}"
@@ -17,6 +19,10 @@ read_or() {
 }
 
 green() {
+	if [ -e "$HOLD" ]; then
+		dark
+		return
+	fi
 	echo 1 > "$PSY/work_led" 2>/dev/null
 	echo 0 > "$PSY/lowpwr_led" 2>/dev/null
 }
