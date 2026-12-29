@@ -117,7 +117,7 @@ omega-zero is made by **Otávio ([@oauramos](https://github.com/oauramos))**. Th
 - The cores are those of the table above; Supafaust and Beetle PCE Fast are Mednafen's snes_faust and pce_fast. Their licences and patches, and the source of all but mGBA, ship in `System/licenses/`.
 - Type is [Pixel Code](https://github.com/qwerasd205/PixelCode) by Qwerasd (SIL OFL 1.1); every icon is drawn as pixel art. The LCD mask is derived from GigaHerz's LCD3x.
 - RomM is reached through [Grout](https://github.com/rommapp/grout)'s library (MIT), which holds [argosy-sigil](https://github.com/rommapp/argosy-sigil) (MPL-2.0); their licences ship in `System/licenses/` too.
-- Cart labels come from [ScreenScraper](https://www.screenscraper.fr), fetched with your own account.
+- Cart labels come from [ScreenScraper](https://www.screenscraper.fr), fetched with your own account. A cart it has no label for takes its box art from your RomM server, where there is one.
 
 omega-zero is licensed under the GPL-3.0-or-later; see [LICENSE](LICENSE). It began in October 2026 as a modified version of slot. It is written with Claude, and reviewed and tested by its maintainer. The site and these pictures are drawn with its UI kit, [`assets/ui`](assets/ui).
 

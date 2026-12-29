@@ -1,5 +1,6 @@
 use crate::common;
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use common::{app_booting_at, tmp_root_with_carts, CLOCK_IS_SET};
@@ -9,9 +10,11 @@ use omega_ui::{SettingsRow, TexId};
 use omega_zero::app::{App, Phase};
 use omega_zero::label_screen::{Sel, SyncState};
 use omega_zero::label_sync::{
-    Account, LabelJob, LabelJobs, LabelNews, Quota, SyncFail, Tally, Who, ACCOUNT_FILE,
+    Account, Covers, LabelJob, LabelJobs, LabelNews, Quota, SyncFail, Tally, Want, Who,
+    ACCOUNT_FILE,
 };
 use omega_zero::list_view::{LegendHint, RowValue};
+use omega_zero::romm::{RommEvent, RommJob, RommJobs};
 use omega_zero::wifi::{Status, WifiJob, WifiJobs, WifiNews};
 use tempfile::TempDir;
 
@@ -19,6 +22,8 @@ use tempfile::TempDir;
 struct ScraperState {
     absent: bool,
     syncs: Vec<(Account, Vec<String>)>,
+    /// The carts of the last sync that what it was given to ask for box art had some for.
+    covered: Vec<String>,
     stops: usize,
     news: Vec<LabelNews>,
 }
@@ -45,15 +50,48 @@ impl LabelJobs for Scraper {
     fn ask(&mut self, job: LabelJob) {
         let mut s = self.0.lock().unwrap();
         match job {
-            LabelJob::Sync { account, wants } => s
-                .syncs
-                .push((account, wants.into_iter().map(|w| w.stem).collect())),
+            LabelJob::Sync {
+                account,
+                wants,
+                mut covers,
+            } => {
+                s.covered = wants
+                    .iter()
+                    .filter(|want| covers.cover(want, &AtomicBool::new(false)))
+                    .map(|want| want.stem.clone())
+                    .collect();
+                s.syncs
+                    .push((account, wants.into_iter().map(|w| w.stem).collect()));
+            }
             LabelJob::Stop => s.stops += 1,
         }
     }
 
     fn news(&mut self) -> Vec<LabelNews> {
         std::mem::take(&mut self.0.lock().unwrap().news)
+    }
+}
+
+/// A RomM whose only box art is of Zero.
+struct Romm;
+
+struct ZeroOnly;
+
+impl Covers for ZeroOnly {
+    fn cover(&mut self, want: &Want, _: &AtomicBool) -> bool {
+        want.stem == "Zero"
+    }
+}
+
+impl RommJobs for Romm {
+    fn ask(&mut self, _: RommJob) {}
+
+    fn news(&mut self) -> Vec<RommEvent> {
+        Vec::new()
+    }
+
+    fn covers(&self) -> Box<dyn Covers> {
+        Box::new(ZeroOnly)
     }
 }
 
@@ -281,6 +319,22 @@ fn y_signs_out_and_forgets_the_account() {
     r.press(Btn::Y);
     assert_eq!(r.a.labels().account(), None);
     assert!(!r.d.path().join(ACCOUNT_FILE).exists());
+}
+
+#[test]
+fn a_fetch_is_given_the_consoles_romm_to_ask_for_box_art() {
+    let mut r = Rig::signed_in();
+    r.join_wifi();
+    r.open_labels();
+    r.press(Btn::Start);
+    let covered = |r: &Rig| r.scraper.0.lock().unwrap().covered.clone();
+    assert_eq!(r.scraper.syncs().len(), 1);
+    assert!(covered(&r).is_empty(), "box art with no RomM to ask");
+    r.scraper.say(LabelNews::Finished(Tally::default()));
+    r.tick(16);
+    r.a.set_romm_jobs(Box::new(Romm));
+    r.press(Btn::Start);
+    assert_eq!(covered(&r), ["Zero"]);
 }
 
 #[test]

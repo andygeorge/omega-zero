@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A cart ScreenScraper has no label scan for, or does not know, takes its game's box art from your RomM server as its label, where the console is paired with one and the game is in its library. Fetch Labels asks RomM by itself, after ScreenScraper, and counts such a cart with its new labels. Box art is not the shape of a label, so it is cut to fit, from its middle. A label of your own is never replaced, and a PlayStation game is not asked about: RomM's art is of the game, not of each disc.
+
 ## omega-zero 1.3.0
 
 - A SNES, PlayStation, PC Engine, NES or Mega Drive game whose picture does not fill the screen has black round it, as on a television. The spare screen was painted the dark grey of a handheld's body, which showed as grey bars beside the picture. A Game Boy or GBA game keeps its console's body where its screen leaves room for it.

@@ -7,7 +7,10 @@ use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
 use libloading::Library;
+use omega_store::Platform;
 use serde_json::{json, Value};
+
+use crate::label_sync::fetch_width;
 
 /// Names the library to load in place of the card's own.
 pub const LIB_ENV: &str = "OMEGA_LIBGROUT";
@@ -183,9 +186,13 @@ pub fn lib_candidates(root: &Path) -> Vec<PathBuf> {
 }
 
 pub fn options(root: &Path) -> Value {
+    // box art is fetched as a label, and scaled by Grout to the width of the widest label scan
+    // worth keeping, whatever its height
+    let widest = Platform::ALL.into_iter().map(fetch_width).max();
     json!({
         "data_dir": root.join(DATA_DIR).to_string_lossy(),
         "firmware": { "definition": DEFINITION },
+        "art_max_size": { "width": widest.unwrap_or(0), "height": 0 },
         "env": { "OMEGA_ROOT": root.to_string_lossy() },
         "client": { "name": "omega-zero", "version": crate::build_info::Build::current().version },
     })

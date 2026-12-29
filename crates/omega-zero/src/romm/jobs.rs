@@ -5,10 +5,14 @@
 //! save is written under a running game: while one is open only sends run, and a game that asked
 //! for its save is told to go on only once nothing can write that save any more, even when the
 //! player would not wait.
+//!
+//! A sync of labels may ask here for a game's box art, for a cart ScreenScraper has no label
+//! of. That comes after every save a game or the player waits for, gives way to them when they
+//! come, and is given only so long.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,6 +25,7 @@ use super::game::Game;
 use super::grout::{Engine, GroutError, Reply};
 use super::pending::Pending;
 use super::pull;
+use crate::label_sync::{is_png, label_path, Covers, NoCovers, Want};
 
 /// How long a server that could not be reached is left alone.
 const RETRY: Duration = Duration::from_secs(30);
@@ -36,6 +41,12 @@ const STOPPING: Duration = Duration::from_millis(100);
 const GOING: Duration = Duration::from_secs(60);
 /// Seconds Grout gives one request.
 const API_TIMEOUT: u64 = 10;
+/// How long a cover asked for waits its turn before it is given up: the sync of labels that
+/// asked goes no further until it is answered.
+const COVER_WAIT: Duration = Duration::from_secs(30);
+/// How long a cover may take to fetch. Grout gives a download an hour, which is for a game: all
+/// else that waits its turn would wait behind the picture.
+const COVER_RUN: Duration = Duration::from_secs(30);
 
 /// RomM's names for the systems whose games sync, each one firmware.toml gives a saves folder. The
 /// Super Famicom and the Famicom have names of their own.
@@ -232,6 +243,12 @@ pub trait RommJobs: Send {
     fn ask(&mut self, job: RommJob);
 
     fn news(&mut self) -> Vec<RommEvent>;
+
+    /// A way to ask, from another thread, for RomM's box art of a game as its label. With no
+    /// worker there is nobody to ask.
+    fn covers(&self) -> Box<dyn Covers> {
+        Box::new(NoCovers)
+    }
 }
 
 /// No RomM at all: a game is told to open at once.
@@ -277,6 +294,8 @@ enum Main {
     Push(Game, u64),
     Resolve(Game, Keep),
     Both(Game, bool),
+    /// Fetches the game's box art as its label. It writes that one file, and no save.
+    Cover(Game),
 }
 
 impl Main {
@@ -284,9 +303,27 @@ impl Main {
     fn writes(&self) -> Option<&Game> {
         match self {
             Main::Pull(g, _) | Main::Resolve(g, _) | Main::Both(g, _) => Some(g),
-            Main::Push(..) | Main::Refresh => None,
+            Main::Push(..) | Main::Refresh | Main::Cover(_) => None,
         }
     }
+}
+
+/// A cover asked for and not begun yet.
+struct CoverAsk {
+    game: Game,
+    /// Told whether the label is there, once that is known.
+    told: Sender<bool>,
+    /// When it is given up, if its turn has not come.
+    until: Instant,
+}
+
+/// The cover being fetched.
+struct Fetching {
+    told: Sender<bool>,
+    /// When it is stopped, if it is not back.
+    until: Instant,
+    /// It was stopped for taking too long.
+    late: bool,
 }
 
 /// Counts a call that may write a save for as long as it runs, even should the worker fall over.
@@ -319,6 +356,9 @@ pub enum Work {
     Job(RommJob),
     Event(i64, Value),
     Done(i64, Reply),
+    /// Fetch RomM's box art of the game as its label, if it has none, and say on the sender
+    /// whether a label is there now. Every asking is answered.
+    Cover(Game, Sender<bool>),
 }
 
 /// What a call about one game came to.
@@ -364,6 +404,15 @@ pub struct Runner {
     /// it starts.
     going: Option<(Game, Instant)>,
     all: All,
+    covers: VecDeque<CoverAsk>,
+    cover: Option<Fetching>,
+    /// Until when no cover is tried, after RomM could not be reached for one, or was too slow
+    /// with it.
+    cover_at: Option<Instant>,
+    /// RomM's number for each game on the card that it knows, by system folder and then by the
+    /// ROM's name without its ending, in small letters. Read from Grout's library when first
+    /// wanted, and again once that library may have changed.
+    ids: HashMap<&'static str, HashMap<String, i64>>,
     refresh_wanted: bool,
     /// Games Grout did not know, waiting for the card to be scanned again.
     unknown: HashSet<Game>,
@@ -464,6 +513,10 @@ impl Runner {
             resolves: VecDeque::new(),
             going: None,
             all: All::default(),
+            covers: VecDeque::new(),
+            cover: None,
+            cover_at: None,
+            ids: HashMap::new(),
             refresh_wanted: false,
             unknown: HashSet::new(),
             scanned: HashSet::new(),
@@ -481,6 +534,11 @@ impl Runner {
             Work::Job(job) => self.job(job),
             Work::Event(id, event) => self.event(id, &event),
             Work::Done(id, reply) => self.done(id, reply),
+            Work::Cover(game, told) => self.covers.push_back(CoverAsk {
+                game,
+                told,
+                until: Instant::now() + COVER_WAIT,
+            }),
         }
         self.tick(Instant::now());
     }
@@ -504,6 +562,8 @@ impl Runner {
         let owed = self.refresh_wanted
             || !self.pending.is_empty()
             || !self.all.left.is_empty()
+            || !self.covers.is_empty()
+            || self.cover.is_some()
             || (self.held.is_none() && self.watching().is_none());
         (self.paired && self.online && owed).then_some(BUSY)
     }
@@ -611,12 +671,14 @@ impl Runner {
             RommJob::Push(game) => {
                 self.game_at.remove(&game);
                 self.pending.add(&game);
+                self.stop_cover();
             }
             RommJob::Free => {
                 self.held = None;
                 self.pull = None;
             }
             RommJob::Resolve(game, keep) => {
+                self.stop_cover();
                 self.resolves.push_back((game, keep));
                 if !self.paired || !self.online {
                     self.refuse_resolves(|_| true);
@@ -651,7 +713,8 @@ impl Runner {
     /// word that the console holds a pairing.
     fn needed(&self, game: &Game, paired: bool) -> Option<Needed> {
         let about = |main: &Main| match main {
-            Main::Refresh => false,
+            // the label it fetches is kept when its game is deleted
+            Main::Refresh | Main::Cover(_) => false,
             Main::Pull(g, _) | Main::Push(g, _) | Main::Resolve(g, _) | Main::Both(g, _) => {
                 g == game
             }
@@ -784,9 +847,11 @@ impl Runner {
                 self.watch_at = None;
                 self.refresh_at = None;
                 self.push_at = None;
+                self.cover_at = None;
             }
             false => {
                 self.cancel(|c| matches!(c, Call::Watch));
+                self.stop_cover();
                 self.refuse_resolves(|_| true);
             }
         }
@@ -847,6 +912,7 @@ impl Runner {
         self.refresh_wanted = false;
         self.unknown.clear();
         self.scanned.clear();
+        self.ids.clear();
         self.issues.clear();
         self.publish();
         self.end_all();
@@ -858,6 +924,13 @@ impl Runner {
     fn hold(&mut self, game: Game) {
         self.held = Some(game);
         self.cancel(|c| matches!(c, Call::Watch));
+        self.stop_cover();
+    }
+
+    /// Stops the cover being fetched, for a save that has a call to make: whoever asked for the
+    /// picture is told there is none once the call is back.
+    fn stop_cover(&mut self) {
+        self.cancel(|c| matches!(c, Call::Main(Main::Cover(_))));
     }
 
     fn skip(&mut self) {
@@ -905,6 +978,7 @@ impl Runner {
             left: games,
             migrate,
         };
+        self.stop_cover();
         // a ROM put on the card by hand since the last scan would otherwise be unknown
         self.refresh_wanted = true;
         self.refresh_at = None;
@@ -959,11 +1033,41 @@ impl Runner {
                 }
             }
         }
+        // a cover that has had its time gives the turn back
+        let late = self.cover.as_mut().is_some_and(|fetching| {
+            fetching.late |= now >= fetching.until;
+            fetching.late
+        });
+        if late {
+            self.stop_cover();
+        }
+        // a cover is not worth a wait: whoever asked goes on without it, and asks again at the
+        // next sync of labels
+        let may = self.paired && self.online && self.held.is_none() && due(self.cover_at, now);
+        self.refuse_covers(|ask| !may || now >= ask.until);
         while self.paired && self.online && self.main().is_none() {
             let Some(main) = self.choose(now) else {
                 return;
             };
             self.begin(main);
+        }
+    }
+
+    /// Answers the covers waiting their turn that `which` names: they are not fetched.
+    fn refuse_covers(&mut self, which: impl Fn(&CoverAsk) -> bool) {
+        let (refused, kept) = std::mem::take(&mut self.covers)
+            .into_iter()
+            .partition(|ask| which(ask));
+        self.covers = kept;
+        for ask in refused {
+            let _ = ask.told.send(false);
+        }
+    }
+
+    /// Answers whoever asked for the cover that was being fetched.
+    fn cover_told(&mut self, there: bool) {
+        if let Some(fetching) = self.cover.take() {
+            let _ = fetching.told.send(there);
         }
     }
 
@@ -990,7 +1094,22 @@ impl Runner {
         if self.refresh_wanted && due(self.refresh_at, now) {
             return Some(Main::Refresh);
         }
-        if !self.refresh_wanted && due(self.push_at, now) {
+        // Grout's library is not to be gone by until it is read again: after a change of
+        // server it holds the last one's games, by numbers that are other games' on this one
+        if self.refresh_wanted {
+            return None;
+        }
+        // before the next game of a sync of every game, which would keep every cover waiting
+        // until it is given up: the sync of labels asks for one at a time
+        if let Some(ask) = self.covers.pop_front() {
+            self.cover = Some(Fetching {
+                told: ask.told,
+                until: now + COVER_RUN,
+                late: false,
+            });
+            return Some(Main::Cover(ask.game));
+        }
+        if due(self.push_at, now) {
             // one that is going keeps its turn, for `forget` to take from it
             let next = self.all.left.iter().position(|g| !self.going(g, now))?;
             let game = self.all.left.remove(next)?;
@@ -1008,6 +1127,16 @@ impl Runner {
                 let args = json!({ "full": false, "scan": true });
                 if !self.spawn(Call::Main(main), "library.refresh", args) {
                     self.paired = false;
+                }
+                return;
+            }
+            Main::Cover(game) => {
+                let Some(id) = self.rom_id(game) else {
+                    return self.cover_told(false);
+                };
+                if !self.spawn(Call::Main(main), "fetch.art", json!({ "game_id": id })) {
+                    self.paired = false;
+                    self.cover_told(false);
                 }
                 return;
             }
@@ -1074,6 +1203,7 @@ impl Runner {
     fn main_done(&mut self, main: Main, reply: Reply, dropped: bool) {
         let what = match &main {
             Main::Refresh => return self.refreshed(reply, dropped),
+            Main::Cover(game) => return self.covered(&game.clone(), reply),
             Main::Pull(..) => "pull",
             Main::Push(..) => "push",
             Main::Resolve(..) => "resolve",
@@ -1118,7 +1248,7 @@ impl Runner {
     /// does when another file in the folder makes it think saves are named that way there.
     fn elsewhere(&self, main: &Main, report: &Value) -> bool {
         let game = match main {
-            Main::Refresh => return false,
+            Main::Refresh | Main::Cover(_) => return false,
             Main::Pull(g, _) | Main::Push(g, _) | Main::Resolve(g, _) | Main::Both(g, _) => g,
         };
         let line = &report["lines"][0];
@@ -1140,7 +1270,7 @@ impl Runner {
     fn settled(&mut self, main: Main, outcome: Outcome, replaced: Option<bool>) {
         let now = Instant::now();
         let game = match &main {
-            Main::Refresh => return,
+            Main::Refresh | Main::Cover(_) => return,
             Main::Pull(g, _) | Main::Push(g, _) | Main::Resolve(g, _) | Main::Both(g, _) => {
                 g.clone()
             }
@@ -1173,7 +1303,7 @@ impl Runner {
             self.unsynced(&game, Trouble::SyncFailed);
         }
         match main {
-            Main::Refresh => {}
+            Main::Refresh | Main::Cover(_) => {}
             Main::Pull(game, ticket) => {
                 let pulled = match (outcome, replaced) {
                     (_, Some(settled)) => Pulled::New { settled },
@@ -1240,6 +1370,7 @@ impl Runner {
                 );
                 self.reached(true);
                 self.server_issue("refresh", None);
+                self.ids.clear();
                 if self.paired && self.map_platforms() {
                     self.unknown.extend(std::mem::take(&mut self.scanned));
                     self.refresh_wanted = true;
@@ -1303,6 +1434,109 @@ impl Runner {
             }
         }
         mapped
+    }
+
+    /// RomM's number for `game`, if Grout's library has the game as one on the card.
+    fn rom_id(&mut self, game: &Game) -> Option<i64> {
+        if !self.ids.contains_key(game.folder) {
+            let ids = self.read_ids(game.folder)?;
+            self.ids.insert(game.folder, ids);
+        }
+        let ids = self.ids.get(game.folder)?;
+        ids.get(&game.stem().to_lowercase()).copied()
+    }
+
+    /// Reads from Grout's library the games it has found in `folder`, each under the name of its
+    /// file there without the ending: the name Grout gives the art it fetches for the game, and
+    /// the one a label is kept by. A game with more files than one on the card goes by the
+    /// first of them by name, as it does to Grout. Nothing when the library cannot be read.
+    fn read_ids(&mut self, folder: &str) -> Option<HashMap<String, i64>> {
+        let said = |what: &str, e: GroutError| eprintln!("omega-zero: romm: {what}: {e}");
+        let platforms = self
+            .quick("library.platforms", json!({ "all": true }))
+            .map_err(|e| said("platforms", e))
+            .ok()?;
+        let here = |platform: &&Value| {
+            let dirs = platform["rom_dirs"].as_array().into_iter().flatten();
+            let named = |dir: &Value| {
+                let name = Path::new(dir.as_str().unwrap_or("")).file_name();
+                name.is_some_and(|name| name == folder)
+            };
+            platform["enabled"] == true && dirs.into_iter().any(named)
+        };
+        let mut ids = HashMap::new();
+        for platform in platforms.as_array().into_iter().flatten().filter(here) {
+            let games = self
+                .quick("library.games", json!({ "platform_id": platform["id"] }))
+                .map_err(|e| said("games", e))
+                .ok()?;
+            for game in games["games"].as_array().into_iter().flatten() {
+                let Some(id) = game["id"].as_i64() else {
+                    continue;
+                };
+                if game["state"] == "not_downloaded" {
+                    continue;
+                }
+                let files = self
+                    .quick("library.game_files", json!({ "game_id": id }))
+                    .map_err(|e| said("game files", e))
+                    .ok()?;
+                let first = files
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|file| file["on_card"] == true)
+                    .filter_map(|file| file["file_name"].as_str())
+                    .min_by_key(|name| name.to_lowercase());
+                let stem = first.and_then(|name| Path::new(name).file_stem());
+                if let Some(stem) = stem.and_then(|stem| stem.to_str()) {
+                    ids.entry(stem.to_lowercase()).or_insert(id);
+                }
+            }
+        }
+        Some(ids)
+    }
+
+    /// What came of fetching `game`'s box art: whoever asked is told whether its label is there.
+    fn covered(&mut self, game: &Game, reply: Reply) {
+        let label = label_path(&self.root, game.platform(), game.stem());
+        let now = Instant::now();
+        let mut ours = false;
+        match &reply {
+            Ok(done) => {
+                for file in done["written"].as_array().into_iter().flatten() {
+                    let path = file["path"].as_str().unwrap_or("");
+                    if same_path(Path::new(path), &label) {
+                        ours = true;
+                    } else {
+                        eprintln!("omega-zero: romm: cover of {} went to {path}", game.key());
+                    }
+                }
+                let failed = done["failed"].as_array().is_some_and(|f| !f.is_empty());
+                if failed {
+                    eprintln!("omega-zero: romm: cover of {} did not come", game.key());
+                }
+            }
+            Err(e) => {
+                eprintln!("omega-zero: romm: cover of {}: {e}", game.key());
+                if matches!(e.code.as_str(), "server_unreachable" | "rate_limited") {
+                    self.cover_at = Some(now + RETRY);
+                }
+            }
+        }
+        // the next cart's would as likely be as slow, and each holds up all that waits its turn
+        if self.cover.as_ref().is_some_and(|fetching| fetching.late) {
+            self.cover_at = Some(now + RETRY);
+        }
+        // whatever the call says: one told to stop may have written the picture just before
+        let there = std::fs::read(&label).is_ok_and(|png| is_png(&png));
+        // what Grout wrote this moment and the shelf cannot draw would stay in the way of a
+        // label for good
+        if ours && !there {
+            eprintln!("omega-zero: romm: cover of {} is no picture", game.key());
+            let _ = std::fs::remove_file(&label);
+        }
+        self.cover_told(there);
     }
 
     fn pair_started(&mut self, reply: Reply) {
@@ -1393,7 +1627,11 @@ impl Runner {
         let name = event["name"].as_str().unwrap_or("?");
         let key = format!("install:{name}");
         match event["state"].as_str() {
-            Some("done" | "already_installed") => self.set_issue(key, None),
+            Some("done" | "already_installed") => {
+                // Grout's library has a game more on the card
+                self.ids.clear();
+                self.set_issue(key, None)
+            }
             Some("failed") => {
                 let why = event["reason"].as_str().unwrap_or("");
                 eprintln!("omega-zero: romm: {name} did not install: {why}");
@@ -1488,7 +1726,53 @@ impl Runner {
     }
 }
 
+/// Whether two paths name one file, but for a `.` in them: Grout tidies the paths it gives back.
+fn same_path(a: &Path, b: &Path) -> bool {
+    let plain = |path: &Path| -> PathBuf {
+        let parts = path.components();
+        parts.filter(|part| *part != Component::CurDir).collect()
+    };
+    plain(a) == plain(b)
+}
+
+/// Asks the worker for a cover, and waits for its answer.
+struct RommCovers {
+    root: PathBuf,
+    jobs: Sender<Work>,
+}
+
+impl Covers for RommCovers {
+    fn cover(&mut self, want: &Want, stop: &AtomicBool) -> bool {
+        // RomM's art is of the game, not of the one disc, and no PlayStation game syncs
+        if want.platform == Platform::Ps1 {
+            return false;
+        }
+        let Some(game) = Game::new(want.platform, &want.rom) else {
+            return false;
+        };
+        // Grout names the picture after the ROM, which is where the shelf must look for it
+        let label = label_path(&self.root, want.platform, game.stem());
+        if want.label_paths(&self.root) != [label] {
+            return false;
+        }
+        let (told, answer) = channel();
+        if self.jobs.send(Work::Cover(game, told)).is_err() {
+            return false;
+        }
+        loop {
+            match answer.recv_timeout(STOPPING) {
+                Ok(there) => return there,
+                Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::Relaxed) => {}
+                // The player stopped the sync, or the worker fell over. A picture that still
+                // comes is on its cart at the next boot.
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
 struct Worker {
+    root: PathBuf,
     pending: Arc<Pending>,
     jobs: Sender<Work>,
     news: Receiver<RommEvent>,
@@ -1542,13 +1826,20 @@ impl RommJobs for Worker {
             }
         }
     }
+
+    fn covers(&self) -> Box<dyn Covers> {
+        Box::new(RommCovers {
+            root: self.root.clone(),
+            jobs: self.jobs.clone(),
+        })
+    }
 }
 
 pub fn spawn(root: PathBuf, opener: Opener) -> Box<dyn RommJobs> {
     let (jobs, rx) = channel::<Work>();
     let (tx, news) = channel::<RommEvent>();
     let pending = Arc::new(Pending::load(&root));
-    let mut runner = Runner::new(root, pending.clone(), opener, jobs.clone(), tx);
+    let mut runner = Runner::new(root.clone(), pending.clone(), opener, jobs.clone(), tx);
     let out = runner.out.clone();
     std::thread::spawn(move || loop {
         let work = match runner.wait() {
@@ -1562,6 +1853,7 @@ pub fn spawn(root: PathBuf, opener: Opener) -> Box<dyn RommJobs> {
         }
     });
     Box::new(Worker {
+        root,
         pending,
         jobs,
         news,

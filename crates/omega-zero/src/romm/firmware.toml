@@ -20,6 +20,13 @@ layout = { value = "per-emulator" }
 naming = { value = "retroarch" }
 save_ext = { value = "sav" }
 
+# Where a game's box art goes when it is asked for, which is only as the label of a cart
+# ScreenScraper has no label scan of: the shelf's own Labels folder for the system, under the
+# ROM's name. Grout fetches none by itself: omega-zero keeps its `download_art` off.
+[art]
+naming = "plain"
+cover = { value = "{card}/Labels/{rom_folder}" }
+
 [gamelist]
 format = "none"
 

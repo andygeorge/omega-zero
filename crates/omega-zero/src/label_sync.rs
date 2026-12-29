@@ -1,7 +1,8 @@
 //! Cart labels from ScreenScraper. Each cart without a label is looked up by its ROM's CRC
 //! with the player's own ScreenScraper account, and the scan of its real label, from the
 //! ROM's own region first, is saved where the shelf looks for it. A cart ScreenScraper has
-//! no label scan for keeps the label omega-zero draws.
+//! no label scan for, or does not know, is asked about once more, of [`Covers`]: the player's
+//! RomM server may have its box art. With neither, it keeps the label omega-zero draws.
 //!
 //! A PlayStation game is looked up disc by disc, never reading a disc image whole: by its cue
 //! sheet's CRC, the serial printed on it, or its file's name and size (see [`lookups`]). Each
@@ -752,6 +753,22 @@ pub enum LabelNews {
     Failed(SyncFail),
 }
 
+/// Somewhere else to ask for a cart's picture, when ScreenScraper has no scan of its label.
+pub trait Covers: Send {
+    /// Puts a picture where `want`'s label is kept, if it has one, and says whether one is there
+    /// now. It may take as long as a download does, and gives up when `stop` is set.
+    fn cover(&mut self, want: &Want, stop: &AtomicBool) -> bool;
+}
+
+/// Nowhere else to ask.
+pub struct NoCovers;
+
+impl Covers for NoCovers {
+    fn cover(&mut self, _: &Want, _: &AtomicBool) -> bool {
+        false
+    }
+}
+
 pub trait Http {
     /// The status and body of a GET, or nothing when the server could not be reached.
     fn get(&mut self, url: &str) -> Option<(u16, Vec<u8>)>;
@@ -804,7 +821,7 @@ impl Http for Curl {
     }
 }
 
-fn is_png(bytes: &[u8]) -> bool {
+pub(crate) fn is_png(bytes: &[u8]) -> bool {
     png::Decoder::new(std::io::Cursor::new(bytes))
         .read_info()
         .is_ok_and(|r| r.info().width > 0 && r.info().height > 0)
@@ -849,11 +866,14 @@ pub struct Sync<'a> {
     pub wants: &'a [Want],
 }
 
-/// Looks up each cart and saves the label scans found, telling `news` as it goes. Stops early
-/// when `stop` is set, and for good on any failure the next cart would meet too.
+/// Looks up each cart and saves the label scans found, telling `news` as it goes. A cart
+/// ScreenScraper has no scan of, or does not know, is asked of `covers`, and counts as saved
+/// when that has a picture for it. Stops early when `stop` is set, and for good on any failure
+/// the next cart would meet too.
 pub fn sync(
     job: &Sync,
     http: &mut dyn Http,
+    covers: &mut dyn Covers,
     stop: &AtomicBool,
     pause: &mut dyn FnMut(Duration),
     news: &mut dyn FnMut(LabelNews),
@@ -886,9 +906,14 @@ pub fn sync(
                 break;
             }
         }
-        match asked {
+        // Whether the scan was saved, whether ScreenScraper knows the cart, and whether it said
+        // for certain that it has no label of it. Only then is box art asked for: a scan that is
+        // there and did not arrive this time is fetched by the next sync, and box art kept now
+        // would be in its way for good.
+        let (saved, known, none) = match asked {
             Some(Reply::Game(found)) => {
-                let scan = pick_media(&found, want)
+                let media = pick_media(&found, want);
+                let scan = media
                     .and_then(|m| http.get(&media_url(&m.url, want.platform)))
                     .filter(|(status, body)| *status == 200 && is_png(body));
                 let kept = scan.is_some_and(|(_, png)| {
@@ -896,20 +921,24 @@ pub fn sync(
                         .iter()
                         .all(|path| keep(path, &png).is_ok())
                 });
-                if kept {
-                    tally.saved += 1;
-                    news(LabelNews::Saved {
-                        platform: want.platform,
-                        stem: want.stem.clone(),
-                    });
-                } else {
-                    tally.bare += 1;
-                }
+                (kept, true, media.is_none())
             }
-            Some(Reply::NotFound | Reply::Other(_) | Reply::Busy) | None => tally.unknown += 1,
+            Some(Reply::NotFound) => (false, false, true),
+            Some(Reply::Other(_) | Reply::Busy) | None => (false, false, false),
             Some(Reply::Refused(who)) => return news(LabelNews::Failed(SyncFail::Refused(who))),
             Some(Reply::Spent) => return news(LabelNews::Failed(SyncFail::Spent)),
             Some(Reply::Down) => return news(LabelNews::Failed(SyncFail::Down)),
+        };
+        if saved || (none && covers.cover(want, stop)) {
+            tally.saved += 1;
+            news(LabelNews::Saved {
+                platform: want.platform,
+                stem: want.stem.clone(),
+            });
+        } else if known {
+            tally.bare += 1;
+        } else {
+            tally.unknown += 1;
         }
     }
     news(LabelNews::Finished(tally));
@@ -921,7 +950,12 @@ pub fn title(stem: &str) -> String {
 }
 
 pub enum LabelJob {
-    Sync { account: Account, wants: Vec<Want> },
+    Sync {
+        account: Account,
+        wants: Vec<Want>,
+        /// Asked about each cart ScreenScraper has no label for.
+        covers: Box<dyn Covers>,
+    },
     Stop,
 }
 
@@ -936,19 +970,19 @@ pub trait LabelJobs: Send {
 
 /// Syncs on a thread of its own, one cart at a time, which is all a free account allows.
 pub struct Worker {
-    jobs: Sender<(Account, Vec<Want>)>,
+    jobs: Sender<(Account, Vec<Want>, Box<dyn Covers>)>,
     news: Receiver<LabelNews>,
     stop: Arc<AtomicBool>,
 }
 
 impl Worker {
     pub fn spawn(root: PathBuf, key: (&'static str, &'static str)) -> Worker {
-        let (jobs, rx) = channel::<(Account, Vec<Want>)>();
+        let (jobs, rx) = channel::<(Account, Vec<Want>, Box<dyn Covers>)>();
         let (tx, news) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         std::thread::spawn(move || {
-            for (account, wants) in rx {
+            for (account, wants, mut covers) in rx {
                 stopping.store(false, Ordering::Relaxed);
                 let mut tell = |n| {
                     let _ = tx.send(n);
@@ -962,6 +996,7 @@ impl Worker {
                 sync(
                     &job,
                     &mut Curl,
+                    covers.as_mut(),
                     &stopping,
                     &mut std::thread::sleep,
                     &mut tell,
@@ -979,8 +1014,12 @@ impl LabelJobs for Worker {
 
     fn ask(&mut self, job: LabelJob) {
         match job {
-            LabelJob::Sync { account, wants } => {
-                let _ = self.jobs.send((account, wants));
+            LabelJob::Sync {
+                account,
+                wants,
+                covers,
+            } => {
+                let _ = self.jobs.send((account, wants, covers));
             }
             LabelJob::Stop => self.stop.store(true, Ordering::Relaxed),
         }

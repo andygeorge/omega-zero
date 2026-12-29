@@ -1,5 +1,6 @@
 //! The Labels screen, opened from Settings: the player's ScreenScraper account, and a sync
-//! that fetches the real labels of the carts that have none.
+//! that fetches the real labels of the carts that have none, or failing that their box art from
+//! the player's RomM server.
 
 use std::path::Path;
 
@@ -8,7 +9,7 @@ use omega_store::Platform;
 use omega_ui::Keyboard;
 
 use crate::label_sync::{
-    Account, LabelJob, LabelJobs, LabelNews, Quota, SyncFail, Tally, Want, Who,
+    Account, Covers, LabelJob, LabelJobs, LabelNews, Quota, SyncFail, Tally, Want, Who,
 };
 use crate::list_view::{LegendHint, ListView, RowLabel, RowValue, ViewRow};
 
@@ -74,8 +75,9 @@ impl Labels {
         self.state = SyncState::Idle;
     }
 
-    /// Looks up `wants`, the carts with no label yet.
-    pub fn start(&mut self, wants: Vec<Want>) {
+    /// Looks up `wants`, the carts with no label yet. `covers` is asked about each one
+    /// ScreenScraper has no label for.
+    pub fn start(&mut self, wants: Vec<Want>, covers: Box<dyn Covers>) {
         let Some(account) = self.account.clone() else {
             return;
         };
@@ -88,7 +90,11 @@ impl Labels {
             total: wants.len(),
             title: wants[0].title(),
         };
-        self.jobs.ask(LabelJob::Sync { account, wants });
+        self.jobs.ask(LabelJob::Sync {
+            account,
+            wants,
+            covers,
+        });
     }
 
     pub fn stop(&mut self) {

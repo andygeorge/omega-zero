@@ -8,8 +8,8 @@ use omega_store::{Cart, Platform};
 use omega_zero::json::Json;
 use omega_zero::label_sync::{
     crc32, fetch_width, game_url, label_regions, lookups, media_url, pick_label, pick_media,
-    read_reply, regions, sync, title, wants, Account, Curl, Found, Http, LabelNews, Lookup, Media,
-    Quota, Reply, Sync, SyncFail, Tally, Want, Who,
+    read_reply, regions, sync, title, wants, Account, Covers, Curl, Found, Http, LabelNews, Lookup,
+    Media, NoCovers, Quota, Reply, Sync, SyncFail, Tally, Want, Who,
 };
 
 #[test]
@@ -262,6 +262,30 @@ fn want(root: &Path, stem: &str) -> Want {
 }
 
 fn run(root: &Path, wants: &[Want], server: &mut Server) -> (Vec<LabelNews>, Vec<Duration>) {
+    run_with(root, wants, server, &mut NoCovers)
+}
+
+/// A RomM that has box art of the carts named, and remembers which it was asked for.
+#[derive(Default)]
+struct BoxArt {
+    of: Vec<&'static str>,
+    asked: Vec<String>,
+}
+
+impl Covers for BoxArt {
+    fn cover(&mut self, want: &Want, _: &AtomicBool) -> bool {
+        self.asked.push(want.stem.clone());
+        self.of.contains(&want.stem.as_str())
+    }
+}
+
+/// As `run`, with `covers` to ask about the carts ScreenScraper has no label for.
+fn run_with(
+    root: &Path,
+    wants: &[Want],
+    server: &mut Server,
+    covers: &mut dyn Covers,
+) -> (Vec<LabelNews>, Vec<Duration>) {
     let account = Account {
         user: "u".into(),
         password: "p".into(),
@@ -276,6 +300,7 @@ fn run(root: &Path, wants: &[Want], server: &mut Server) -> (Vec<LabelNews>, Vec
     sync(
         &job,
         server,
+        covers,
         &AtomicBool::new(false),
         &mut |d| pauses.push(d),
         &mut |n| news.push(n),
@@ -330,6 +355,116 @@ fn a_found_label_is_saved_where_the_shelf_looks_and_the_rest_are_counted() {
         }))
     );
     assert!(!root.path().join("Labels/GBA/Box Only (USA).png").exists());
+}
+
+#[test]
+fn a_cart_screenscraper_has_no_label_for_takes_romms_box_art_and_counts_as_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let wants = [
+        want(root.path(), "Metroid Fusion (USA)"),
+        want(root.path(), "Box Only (USA)"),
+        want(root.path(), "Mother 3 v1.2"),
+        want(root.path(), "No Scan (USA)"),
+        want(root.path(), "Homebrew"),
+    ];
+    let bare = r#"{"response": {"jeu": {"medias": [
+        {"type": "box-2D", "region": "us", "url": "https://ss/box"}]}}}"#;
+    let missing = || Some((404, b"Erreur : Rom/Iso/Dossier non trouvee !".to_vec()));
+    let mut server = Server::new(vec![
+        ok(GAME),
+        Some((200, png(600, 310))),
+        ok(bare),
+        missing(),
+        ok(bare),
+        missing(),
+    ]);
+    let mut romm = BoxArt {
+        of: vec!["Box Only (USA)", "Mother 3 v1.2"],
+        ..BoxArt::default()
+    };
+    let (news, _) = run_with(root.path(), &wants, &mut server, &mut romm);
+    // the cart ScreenScraper had a label for is not RomM's to answer for
+    assert_eq!(
+        romm.asked,
+        [
+            "Box Only (USA)",
+            "Mother 3 v1.2",
+            "No Scan (USA)",
+            "Homebrew"
+        ]
+    );
+    let saved: Vec<&str> = news
+        .iter()
+        .filter_map(|n| match n {
+            LabelNews::Saved { stem, .. } => Some(stem.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        saved,
+        ["Metroid Fusion (USA)", "Box Only (USA)", "Mother 3 v1.2"]
+    );
+    assert_eq!(
+        news.last(),
+        Some(&LabelNews::Finished(Tally {
+            saved: 3,
+            bare: 1,
+            unknown: 1
+        }))
+    );
+}
+
+#[test]
+fn romm_is_not_asked_about_a_cart_screenscraper_may_yet_have_a_label_for() {
+    let root = tempfile::tempdir().unwrap();
+    let wants = [
+        want(root.path(), "Scan Lost On Its Way"),
+        want(root.path(), "Scan Not A Picture"),
+        want(root.path(), "Server Error"),
+        want(root.path(), "Busy Twice"),
+    ];
+    let busy = || Some((429, Vec::new()));
+    let mut server = Server::new(vec![
+        ok(GAME),
+        None,
+        ok(GAME),
+        ok("NOMEDIA"),
+        Some((500, Vec::new())),
+        busy(),
+        busy(),
+    ]);
+    let mut romm = BoxArt {
+        of: wants.iter().map(|_| "any").collect(),
+        ..BoxArt::default()
+    };
+    let (news, _) = run_with(root.path(), &wants, &mut server, &mut romm);
+    // box art kept now would stand in the scan's way at every sync after
+    assert!(romm.asked.is_empty(), "asked for {:?}", romm.asked);
+    assert_eq!(
+        news.last(),
+        Some(&LabelNews::Finished(Tally {
+            saved: 0,
+            bare: 2,
+            unknown: 2
+        }))
+    );
+}
+
+#[test]
+fn romm_is_not_asked_once_screenscraper_has_ended_the_sync() {
+    let root = tempfile::tempdir().unwrap();
+    let wants = [want(root.path(), "A"), want(root.path(), "B")];
+    let mut romm = BoxArt {
+        of: vec!["A", "B"],
+        ..BoxArt::default()
+    };
+    let mut spent = Server::new(vec![Some((430, Vec::new()))]);
+    let (news, _) = run_with(root.path(), &wants, &mut spent, &mut romm);
+    assert_eq!(news.last(), Some(&LabelNews::Failed(SyncFail::Spent)));
+    let mut offline = Server::new(vec![None]);
+    let (news, _) = run_with(root.path(), &wants, &mut offline, &mut romm);
+    assert_eq!(news.last(), Some(&LabelNews::Failed(SyncFail::Offline)));
+    assert!(romm.asked.is_empty(), "asked for {:?}", romm.asked);
 }
 
 #[test]

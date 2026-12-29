@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use omega_store::{write_selected_core, Core, Platform, StateRing};
+use omega_zero::label_sync::Want;
 use omega_zero::romm::jobs::{spawn, Runner, Work, SLUGS};
 use omega_zero::romm::pending::{Pending, PENDING};
 use omega_zero::romm::{
@@ -14,6 +15,7 @@ use omega_zero::romm::{
     RommConf, RommEvent, RommJob, RommJobs, Trouble, Unsynced,
 };
 use serde_json::{json, Value};
+use std::sync::atomic::AtomicBool;
 
 #[derive(Default)]
 struct Fake {
@@ -210,6 +212,56 @@ impl Rig {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Asks for `game`'s box art as its label. The answer comes on what is returned.
+    fn cover(&mut self, game: &Game) -> Receiver<bool> {
+        let (told, answer) = channel();
+        self.runner.work(Work::Cover(game.clone(), told));
+        self.pump();
+        answer
+    }
+
+    /// Grout's library with one Game Boy Advance game on the card, RomM's number 3, which it
+    /// has under the file name `file`, and one that is not on the card.
+    fn shelved(&self, file: &str) {
+        let dir = self.root.path().join("Games/GBA");
+        self.fake.reply(
+            "library.platforms",
+            Ok(json!([
+                { "id": 7, "slug": "gba", "enabled": true, "rom_dirs": [dir] },
+                { "id": 8, "slug": "gb", "enabled": true, "rom_dirs": [dir.with_file_name("GB")] },
+                { "id": 9, "slug": "psx", "enabled": false, "rom_dirs": [dir] },
+            ])),
+        );
+        self.fake.reply(
+            "library.games",
+            Ok(json!({ "total": 2, "games": [
+                { "id": 3, "state": "downloaded" },
+                { "id": 4, "state": "not_downloaded" },
+            ] })),
+        );
+        self.fake.reply(
+            "library.game_files",
+            Ok(json!([
+                { "id": 30, "file_name": file, "on_card": true },
+                { "id": 31, "file_name": "Another Revision.gba", "on_card": false },
+            ])),
+        );
+    }
+
+    /// Where the shelf looks for `game`'s label.
+    fn label(&self, game: &Game) -> PathBuf {
+        let name = format!("{}.png", game.stem());
+        self.root.path().join("Labels").join(game.folder).join(name)
+    }
+
+    /// What Grout says of a cover it wrote as `game`'s label, having put `bytes` there.
+    fn art(&self, game: &Game, bytes: &[u8]) -> Reply {
+        let label = self.label(game);
+        std::fs::create_dir_all(label.parent().unwrap()).unwrap();
+        std::fs::write(&label, bytes).unwrap();
+        Ok(json!({ "written": [{ "kind": "cover", "path": label }], "failed": [] }))
     }
 
     fn issues(&self) -> Option<Vec<Issue>> {
@@ -2094,4 +2146,411 @@ fn a_worker_that_fell_over_leaves_a_game_waiting_only_for_a_call_that_writes() {
     let held = fake.held.lock().unwrap().remove(&id).unwrap();
     held.send(fail("cancelled")).unwrap();
     until("the answer", &mut || ready(jobs.news()));
+}
+
+fn picture() -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, 2, 3);
+        enc.set_color(png::ColorType::Rgba);
+        let mut wr = enc.write_header().unwrap();
+        wr.write_image_data(&[0x80; 2 * 3 * 4]).unwrap();
+    }
+    out
+}
+
+#[test]
+fn a_cover_is_fetched_as_the_label_of_the_game_grout_has_under_the_roms_name() {
+    let mut r = rig().up();
+    // RomM's own name for the file, which a card that takes no heed of case has as the ROM's
+    r.shelved("golden sun.GBA");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    r.fake.slow("fetch.art");
+    let answer = r.cover(&game);
+    let (id, args) = r.fake.last("fetch.art");
+    assert_eq!(args, json!({ "game_id": 3 }));
+    assert!(answer.try_recv().is_err(), "answered before Grout was back");
+    let art = r.art(&game, &picture());
+    r.finish(id, art);
+    assert_eq!(answer.try_recv(), Ok(true));
+    // only the games on the card are looked into, and only the system's own
+    assert_eq!(r.fake.last("library.games").1, json!({ "platform_id": 7 }));
+    assert_eq!(r.fake.count("library.games"), 1);
+    assert_eq!(r.fake.count("library.game_files"), 1);
+    assert_eq!(r.fake.last("library.game_files").1, json!({ "game_id": 3 }));
+    // the library is read once for a sync of labels, not once for each cart
+    std::fs::remove_file(r.label(&game)).unwrap();
+    let again = r.cover(&game);
+    let (id, _) = r.fake.last("fetch.art");
+    r.finish(id, Ok(json!({ "written": [], "failed": [] })));
+    assert_eq!(again.try_recv(), Ok(false), "RomM had no art to write");
+    assert_eq!(r.fake.count("library.games"), 1);
+}
+
+#[test]
+fn a_game_grout_has_not_found_on_the_card_is_asked_no_cover_for() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let hack = r.game(Platform::Gba, "Golden Sun Hack.gba");
+    assert_eq!(r.cover(&hack).try_recv(), Ok(false));
+    // one of the same name on another shelf is another game
+    let other = r.game(Platform::Snes, "Golden Sun.sfc");
+    assert_eq!(r.cover(&other).try_recv(), Ok(false));
+    assert_eq!(r.fake.count("fetch.art"), 0);
+}
+
+#[test]
+fn the_library_is_read_again_for_covers_once_it_has_changed() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Minish Cap.gba");
+    assert_eq!(r.cover(&game).try_recv(), Ok(false));
+    // RomM came to know the game, and a refresh brought that to the card
+    r.shelved("Minish Cap.gba");
+    assert_eq!(
+        r.cover(&game).try_recv(),
+        Ok(false),
+        "read before a refresh"
+    );
+    r.ask(RommJob::SyncAll { migrate: false });
+    r.fake.slow("fetch.art");
+    let answer = r.cover(&game);
+    let (id, _) = r.fake.last("fetch.art");
+    let art = r.art(&game, &picture());
+    r.finish(id, art);
+    assert_eq!(answer.try_recv(), Ok(true));
+}
+
+#[test]
+fn a_cover_the_shelf_cannot_draw_is_taken_away_again() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    r.fake.slow("fetch.art");
+    let answer = r.cover(&game);
+    let (id, _) = r.fake.last("fetch.art");
+    let art = r.art(&game, b"<html>not found</html>");
+    r.finish(id, art);
+    assert_eq!(answer.try_recv(), Ok(false));
+    assert!(!r.label(&game).exists(), "it would be in a label's way");
+}
+
+#[test]
+fn a_label_that_is_there_already_is_left_as_it_is_and_said_to_be_there() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    // Grout leaves a file that is there as it is, and so does not say it wrote one
+    r.fake
+        .reply("fetch.art", Ok(json!({ "written": [], "failed": [] })));
+    assert_eq!(r.cover(&game).try_recv(), Ok(false), "RomM has no art");
+    // one of the player's own that is no picture is theirs to put right
+    let _ = r.art(&game, b"mine");
+    assert_eq!(r.cover(&game).try_recv(), Ok(false));
+    assert_eq!(std::fs::read(r.label(&game)).unwrap(), b"mine");
+    let _ = r.art(&game, &picture());
+    assert_eq!(r.cover(&game).try_recv(), Ok(true));
+    assert_eq!(std::fs::read(r.label(&game)).unwrap(), picture());
+}
+
+#[test]
+fn a_cover_written_as_it_was_told_to_stop_is_a_label_all_the_same() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    r.fake.slow("fetch.art");
+    let answer = r.cover(&game);
+    let (id, _) = r.fake.last("fetch.art");
+    r.ask(RommJob::Hold(r.game(Platform::Gba, "Emerald.gba")));
+    assert!(r.fake.was_cancelled(id));
+    let _ = r.art(&game, &picture());
+    r.finish(id, fail("cancelled"));
+    assert_eq!(answer.try_recv(), Ok(true));
+}
+
+#[test]
+fn a_game_with_two_files_on_the_card_is_asked_for_by_the_one_grout_names_its_art_after() {
+    let mut r = rig().up();
+    r.shelved("unused.gba");
+    r.fake.reply(
+        "library.game_files",
+        Ok(json!([
+            { "file_name": "Golden Sun (USA).gba", "on_card": true },
+            { "file_name": "Golden Sun (Europe).gba", "on_card": true },
+            { "file_name": "Golden Sun (Asia).gba", "on_card": false },
+        ])),
+    );
+    let usa = r.game(Platform::Gba, "Golden Sun (USA).gba");
+    let europe = r.game(Platform::Gba, "Golden Sun (Europe).gba");
+    // its picture would go to the other's name
+    assert_eq!(r.cover(&usa).try_recv(), Ok(false));
+    assert_eq!(r.fake.count("fetch.art"), 0);
+    r.fake.slow("fetch.art");
+    let _answer = r.cover(&europe);
+    assert_eq!(r.fake.count("fetch.art"), 1);
+}
+
+#[test]
+fn a_cover_that_takes_too_long_is_stopped_and_the_next_is_not_tried_at_once() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    r.fake.slow("fetch.art");
+    let answer = r.cover(&game);
+    let (id, _) = r.fake.last("fetch.art");
+    r.later(29);
+    assert!(!r.fake.was_cancelled(id), "stopped in good time");
+    r.later(31);
+    // told at the tick after, as every call that is to stop is
+    r.later(31);
+    assert!(r.fake.was_cancelled(id), "all else waits behind it");
+    r.finish(id, fail("cancelled"));
+    assert_eq!(answer.try_recv(), Ok(false));
+    assert_eq!(r.cover(&game).try_recv(), Ok(false));
+    assert_eq!(r.fake.count("fetch.art"), 1, "half a minute for each cart");
+}
+
+#[test]
+fn a_save_to_settle_or_send_and_a_lost_network_each_stop_a_cover() {
+    type Asks = fn(&Game) -> RommJob;
+    let stops: [(&str, Asks); 4] = [
+        ("resolve", |g| RommJob::Resolve(g.clone(), Keep::Card)),
+        ("push", |g| RommJob::Push(g.clone())),
+        ("sync all", |_| RommJob::SyncAll { migrate: false }),
+        ("offline", |_| RommJob::Online(false)),
+    ];
+    for (what, job) in stops {
+        let mut r = rig().up();
+        r.shelved("Golden Sun.gba");
+        let game = r.game(Platform::Gba, "Golden Sun.gba");
+        r.fake.slow("fetch.art");
+        let answer = r.cover(&game);
+        let (id, _) = r.fake.last("fetch.art");
+        r.fake.slow("sync.run");
+        r.fake.slow("sync.resolve");
+        r.ask(job(&game));
+        assert!(r.fake.was_cancelled(id), "{what}: the cover went on");
+        r.finish(id, fail("cancelled"));
+        assert_eq!(answer.try_recv(), Ok(false), "{what}");
+    }
+}
+
+#[test]
+fn a_cover_has_its_turn_between_the_games_of_a_sync_of_every_game() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    r.game(Platform::Gba, "Emerald.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::SyncAll { migrate: false });
+    let (first, _) = r.fake.last("sync.run");
+    let answer = r.cover(&game);
+    assert_eq!(r.fake.count("fetch.art"), 0, "beside a sync");
+    r.fake.slow("fetch.art");
+    r.finish(first, same());
+    let (id, _) = r.fake.last("fetch.art");
+    assert_eq!(r.fake.count("sync.run"), 1, "two calls at a time");
+    let art = r.art(&game, &picture());
+    r.finish(id, art);
+    assert_eq!(answer.try_recv(), Ok(true));
+    assert_eq!(r.fake.count("sync.run"), 2, "the sync did not go on");
+}
+
+#[test]
+fn no_cover_is_fetched_by_a_library_that_is_yet_to_be_read_again() {
+    let r = rig();
+    // the last server's games, by numbers that are other games' on this one
+    r.shelved("Golden Sun.gba");
+    r.fake.reply("library.refresh", fail("server_unreachable"));
+    let mut r = r.up();
+    assert_eq!(r.fake.count("library.refresh"), 1);
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    let answer = r.cover(&game);
+    assert!(answer.try_recv().is_err(), "the refresh may yet come");
+    r.later(31);
+    assert_eq!(answer.try_recv(), Ok(false));
+    assert_eq!(r.fake.count("fetch.art"), 0);
+}
+
+#[test]
+fn a_game_that_opens_stops_a_cover_and_none_is_fetched_beside_it() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    let played = r.game(Platform::Gba, "Emerald.gba");
+    r.fake.slow("fetch.art");
+    let answer = r.cover(&game);
+    let (id, _) = r.fake.last("fetch.art");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Pull(played.clone(), 1));
+    assert!(r.fake.was_cancelled(id), "the cover went on");
+    assert_eq!(r.fake.count("sync.run"), 0, "two calls at a time");
+    r.finish(id, fail("cancelled"));
+    assert_eq!(answer.try_recv(), Ok(false));
+    // the save is asked for as soon as the cover is out of the way
+    let (pull, _) = r.fake.last("sync.run");
+    r.finish(pull, same());
+    assert_eq!(r.ready(), [Pulled::Same]);
+    assert_eq!(r.cover(&game).try_recv(), Ok(false), "beside a game");
+    assert_eq!(r.fake.count("fetch.art"), 1);
+    r.ask(RommJob::Free);
+    let after = r.cover(&game);
+    assert_eq!(r.fake.count("fetch.art"), 2);
+    assert!(after.try_recv().is_err());
+}
+
+#[test]
+fn a_cover_waits_for_a_save_on_its_way_and_is_given_up_when_that_takes_too_long() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Push(game.clone()));
+    let (push, _) = r.fake.last("sync.run");
+    let first = r.cover(&game);
+    assert!(
+        first.try_recv().is_err(),
+        "answered while it could still come"
+    );
+    assert_eq!(r.fake.count("fetch.art"), 0, "beside a save being sent");
+    r.later(31);
+    assert_eq!(first.try_recv(), Ok(false));
+    // one asked for in time has its turn once the save is sent
+    let second = r.cover(&game);
+    r.fake.slow("fetch.art");
+    r.finish(push, pushed());
+    let (id, _) = r.fake.last("fetch.art");
+    let art = r.art(&game, &picture());
+    r.finish(id, art);
+    assert_eq!(second.try_recv(), Ok(true));
+    assert_eq!(r.fake.count("fetch.art"), 1);
+}
+
+#[test]
+fn no_cover_is_asked_for_without_a_pairing_or_a_network() {
+    let mut unpaired = rig();
+    unpaired.shelved("Golden Sun.gba");
+    let game = unpaired.game(Platform::Gba, "Golden Sun.gba");
+    assert_eq!(unpaired.cover(&game).try_recv(), Ok(false));
+    let mut offline = rig();
+    offline.shelved("Golden Sun.gba");
+    offline.ask(RommJob::Start(conf()));
+    assert_eq!(offline.cover(&game).try_recv(), Ok(false));
+    assert_eq!(offline.fake.count("fetch.art"), 0);
+    let cart = Want {
+        platform: Platform::Gba,
+        stem: "Golden Sun".into(),
+        rom: game.rom(unpaired.root.path()),
+        code: String::new(),
+        disc: 0,
+        discs: 1,
+    };
+    let stop = AtomicBool::new(false);
+    assert!(!NoRomm::default().covers().cover(&cart, &stop));
+}
+
+#[test]
+fn a_romm_out_of_reach_is_not_asked_for_the_next_carts_cover() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    r.fake.reply("fetch.art", fail("server_unreachable"));
+    assert_eq!(r.cover(&game).try_recv(), Ok(false));
+    assert_eq!(r.cover(&game).try_recv(), Ok(false));
+    assert_eq!(
+        r.fake.count("fetch.art"),
+        1,
+        "ten seconds lost to each cart"
+    );
+    // a network that comes back is a reason to try again
+    r.ask(RommJob::Online(false));
+    r.ask(RommJob::Online(true));
+    r.cover(&game);
+    assert_eq!(r.fake.count("fetch.art"), 2);
+}
+
+#[test]
+fn a_cover_being_fetched_does_not_keep_its_game_on_the_card() {
+    let mut r = rig().up();
+    r.shelved("Golden Sun.gba");
+    let game = r.game(Platform::Gba, "Golden Sun.gba");
+    r.fake.slow("fetch.art");
+    let _answer = r.cover(&game);
+    assert_eq!(r.fake.count("fetch.art"), 1);
+    assert_eq!(r.needed(&game), None);
+}
+
+#[test]
+fn a_sync_of_labels_asks_the_worker_for_a_cover_and_is_answered() {
+    let root = card();
+    let fake = Arc::new(Fake::default());
+    let rom = root.path().join("Games/GBA/Golden Sun.gba");
+    std::fs::write(&rom, b"rom").unwrap();
+    let label = root.path().join("Labels/GBA/Golden Sun.png");
+    std::fs::create_dir_all(label.parent().unwrap()).unwrap();
+    let host = json!({ "hosts": [{ "has_token": true, "device_id": "d1" }] });
+    fake.reply("settings.get", Ok(host));
+    fake.reply("sync.conflicts", Ok(json!([])));
+    fake.slow("installs.watch");
+    let dir = rom.parent().unwrap();
+    let platform = json!({ "id": 7, "slug": "gba", "enabled": true, "rom_dirs": [dir] });
+    fake.reply("library.platforms", Ok(json!([platform])));
+    let games = json!({ "games": [{ "id": 3, "state": "downloaded" }] });
+    fake.reply("library.games", Ok(games));
+    let files = json!([{ "file_name": "Golden Sun.gba", "on_card": true }]);
+    fake.reply("library.game_files", Ok(files));
+    let written = json!({ "written": [{ "kind": "cover", "path": label }] });
+    fake.reply("fetch.art", Ok(written));
+    let engine = fake.clone();
+    let mut jobs = spawn(
+        root.path().to_path_buf(),
+        Box::new(move |_| Ok(engine as Arc<dyn Engine>)),
+    );
+    let mut covers = jobs.covers();
+    let cart = Want {
+        platform: Platform::Gba,
+        stem: "Golden Sun".into(),
+        rom,
+        code: String::new(),
+        disc: 0,
+        discs: 1,
+    };
+    let stop = AtomicBool::new(false);
+    assert!(
+        !covers.cover(&cart, &stop),
+        "from a console that is not started"
+    );
+    jobs.ask(RommJob::Start(conf()));
+    jobs.ask(RommJob::Online(true));
+    // what Grout wrote, as far as this Grout goes
+    std::fs::write(&label, picture()).unwrap();
+    assert!(covers.cover(&cart, &stop));
+    assert_eq!(fake.last("fetch.art").1, json!({ "game_id": 3 }));
+    // a disc's label is kept under names Grout does not give its art
+    let disc = root.path().join("Games/PS1/Final Fantasy VII (Disc 2).chd");
+    let second = Want {
+        platform: Platform::Ps1,
+        stem: "Final Fantasy VII".into(),
+        rom: disc,
+        code: String::new(),
+        disc: 1,
+        discs: 3,
+    };
+    assert!(!covers.cover(&second, &stop));
+    // nor a game of one disc, whose label is kept by the game's own name
+    let lone = Want {
+        platform: Platform::Ps1,
+        stem: "Golden Sun".into(),
+        rom: root.path().join("Games/PS1/Golden Sun.chd"),
+        code: String::new(),
+        disc: 0,
+        discs: 1,
+    };
+    assert!(!covers.cover(&lone, &stop));
+    assert_eq!(fake.count("fetch.art"), 1, "a disc was asked for");
+    // a sync of labels the player stops does not wait for the picture
+    fake.slow("fetch.art");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    std::fs::remove_file(&label).unwrap();
+    assert!(!covers.cover(&cart, &stop));
 }
