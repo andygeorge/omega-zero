@@ -7,6 +7,7 @@ mod battery;
 mod bezel;
 mod bluetooth;
 mod board;
+mod caption;
 mod cart;
 mod chrome;
 mod clock;

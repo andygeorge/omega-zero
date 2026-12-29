@@ -20,6 +20,7 @@ What's been added in this fork (see [changelog](CHANGELOG.md) for more detail):
 - in-game filter switching (SELECT+X): LCD, grid, dot for GB/GBC/GBA; scanlines and CRT for the rest
 - in-game resolution/ratio switch per system: integer, 4:3 and stretched on SELECT+Y, and a 10:9 size for Game Boy games
 - game deletion (Y on the shelf): deletes ROM and keeps its save
+- the name of the cart the shelf is on, under the carts: box art does not always say which game it is, and two hacks can have the same art
 - boot scripting and SSH key support: `Config/boot.sh`, a boot script of your own, and `Config/authorized_keys`, which also works where BaseOS keeps `/` read-only.
 - power light turned off during gaming
 - confirmed support for RG34XX SP and the RG34XX
