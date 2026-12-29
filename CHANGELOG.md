@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A SNES, PlayStation, PC Engine, NES or Mega Drive game whose picture does not fill the screen has black round it, as on a television. The spare screen was painted the dark grey of a handheld's body, which showed as grey bars beside the picture. A Game Boy or GBA game keeps its console's body where its screen leaves room for it.
 - The power light goes dark while a game is in play, as on muOS, and is lit again on the shelf, on the save states' screen, while the console sleeps with a game in it and while it powers off or restarts. The red light of a low battery still shows in a game. To keep the light lit in play, set `play_light=1` in `Config/omega-zero.state` with the console off; Settings has no row for it.
 - A Game Boy or Game Boy Color game has a third picture size, between 3x and stretched: its own 10:9 shape as tall as the screen, 533x480, with the screen's black at its sides, as at 3x. It is drawn sharp, without the LCD mask, which fits a picture at 3x only, and an overlay cut for the 3x picture is not drawn over it. L1 now goes one size up and R1 one size down, 3x, its own shape, stretched, and each stops at its end; until now L1 went straight to stretched and R1 straight back. The system keeps the size it was left in, as before.
 - PlayStation labels whose discs ScreenScraper numbers are fetched again. Their names carry the disc's number in brackets, `support-texture(us)[1]`, which curl read as a range and refused, so the sync counted them as having no scan.

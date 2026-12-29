@@ -51,6 +51,7 @@ for t in card/test-*.sh; do sh "$t"; done
 | `site/` | The GitHub Pages site |
 | `licenses/` | Third-party licence texts, which ship on the card |
 | `vendor/`, `target*/`, `dist*/`, `sdcard/` | Built or downloaded. Not in git. Do not edit by hand |
+| `scratch/` | An agent's work in progress: plans, patches, logs, work copies of the tree and their build output. Not in git |
 
 In `crates/omega-zero/src`: `app.rs` holds `App` and `enum Phase`, the state machine. `App::apply` takes an action, `update` moves time, `draw` makes the frame. `session.rs` joins the app to the emulator and the sound; `frontend.rs` and `frontend/sync_*.rs` keep the GPU textures. `screens/` has one file for each menu. `host_app.rs` and `device_app.rs` are the two main loops.
 
@@ -101,6 +102,7 @@ A player's save is worth more than any feature. The code keeps these, and a chan
 - Do not commit `.env` or `.console-password`, and do not print what is in them. A binary built with `OMEGA_SS_DEVID` and `OMEGA_SS_DEVPASSWORD` set carries that key: do not publish one.
 - Do not run `task deploy:device`, `task deploy:wifi` or `scripts/console.sh` unless the person you work for asked for it. They write to a real handheld and restart it, and a game in play loses what it has not saved.
 - Do not run `task clean` or a `task core:<name>:update` to "start clean". `clean` deletes `target/` and `target-device/`; an `update` deletes a built handheld core and its source archive. They take a long time to make again. `task dist` and `task dist:device` start with `rm -rf` of `OUT`: do not point `OUT` at anything you want to keep.
+- Do not put a work copy of the tree, a build directory or a log in `/tmp`. On some hosts `/tmp` is a RAM disk with a quota: a second `target/` fills it, and then every job that writes there fails. Use `scratch/` at the root of the repository, with `CARGO_TARGET_DIR` set to `scratch/target` for a build that must not touch `target/`. What is in `scratch/` also stays when a session ends.
 - `task core` and `task run` are written for macOS (`.dylib`). On Linux the program looks for `vendor/<name>_libretro.so`, and with none it runs a mock core that shows a test pattern.
 
 ## Building for the handheld

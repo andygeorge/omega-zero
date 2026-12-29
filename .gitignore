@@ -22,6 +22,9 @@
 # Parallel implementation worktrees, never content.
 /.worktrees
 
+# An agent's work in progress: plans, patches, work copies and their build output.
+/scratch
+
 # The console's root password, for scripts/console.sh.
 /.console-password
 
