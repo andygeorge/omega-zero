@@ -115,7 +115,7 @@ A player's save is worth more than any feature. The code keeps these, and a chan
 - A run by hand with a `tag` makes that tag on the commit it built and releases it: `gh workflow run release.yml --ref main -f tag=v1.3.0 -f prerelease=true`. The tag must not be there yet, and the commit's workflows must be those of the default branch: the job's token can release no other. With no `tag` the run builds the card tree as an artifact and releases nothing.
 - A release needs the secrets `OMEGA_SS_DEVID` and `OMEGA_SS_DEVPASSWORD`, ScreenScraper's key. A pre-release goes out without them, and its notes say that Cart Labels fetches nothing.
 - libgrout is built in its own job, on the runner, as Grout's build needs docker. The card tree's job runs in a container and takes the library as an artifact.
-- The version a console shows on its About screen is the crates' `version`, not the tag. A `release:` commit sets every crate and the changelog's heading, as `1a9196b` did.
+- The version a console shows on its About screen is the crates' `version`, not the tag. The two must agree, for a pre-release too: the workflow stops before it builds the card tree when a crate's `version` is not the tag without its `v`. A `release:` commit sets every crate and the changelog's heading, as `1a9196b` did.
 
 ## Commits and pull requests
 
