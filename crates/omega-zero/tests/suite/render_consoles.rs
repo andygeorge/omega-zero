@@ -1,9 +1,9 @@
 #![cfg(target_os = "macos")]
 
-//! A SNES and a PlayStation picture drawn as the game is: every frame size through the game
-//! pass into its system's rect on this canvas, with the console's body round it. With Snes9x or
-//! pcsx_rearmed in vendor/ the same is done with a real core's picture. SCRATCH_PNG_DIR keeps
-//! what was drawn.
+//! A SNES, a PlayStation and a Mega Drive picture drawn as the game is: every frame size
+//! through the game pass into its system's rect on this canvas, with a television's black round
+//! it. With Snes9x or pcsx_rearmed in vendor/ the same is done with a real core's picture.
+//! SCRATCH_PNG_DIR keeps what was drawn.
 
 use std::path::Path;
 
@@ -12,8 +12,7 @@ use crate::common::{core_lock, repo_root};
 use omega_gfx::{out_h, out_w, Bezel, Compositor, Draw, HeadlessSurface};
 use omega_retro::{ButtonMask, LibretroCore, RetroCore};
 use omega_store::Platform;
-use omega_ui::BEZEL_FILL;
-use omega_zero::video_mode::{screen_for, VideoMode};
+use omega_zero::video_mode::{screen_for, surround, VideoMode};
 
 fn at(px: &[u8], x: usize, y: usize) -> [u8; 3] {
     let o = (y * out_w() as usize + x) * 4;
@@ -48,7 +47,7 @@ fn draw(
     c.set_game_view(screen.view);
     c.set_bezel((!screen.bands.is_empty()).then(|| Bezel {
         bands: screen.bands.clone(),
-        fill: BEZEL_FILL,
+        fill: surround(platform),
         ..Bezel::default()
     }));
     c.begin_frame();
@@ -73,24 +72,23 @@ fn located(w: u32, h: u32) -> Vec<u8> {
     bgrx
 }
 
-fn bezel_colour() -> [u8; 3] {
-    [0, 1, 2].map(|i| (BEZEL_FILL[i] * 255.0).round() as u8)
-}
+/// What a television shows beside a picture.
+const BLACK: [u8; 3] = [0, 0, 0];
 
-/// The canvas outside `rect` is the console's body and the picture's corners are its own.
+/// The canvas outside `rect` is black and the picture's corners are its own.
 fn assert_framed(px: &[u8], rect: [f32; 4], size: (u32, u32), what: &str) {
     let [x, y, w, h] = rect.map(|v| v as usize);
     let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 2);
     if x > 0 {
         assert!(
-            near(at(px, x - 1, y + h / 2), bezel_colour()),
-            "{what}: no body left of the picture"
+            near(at(px, x - 1, y + h / 2), BLACK),
+            "{what}: it is not black left of the picture"
         );
     }
     if y > 0 {
         assert!(
-            near(at(px, x + w / 2, y - 1), bezel_colour()),
-            "{what}: no body above the picture"
+            near(at(px, x + w / 2, y - 1), BLACK),
+            "{what}: it is not black above the picture"
         );
     }
     let (fw, fh) = size;
@@ -113,7 +111,7 @@ fn assert_framed(px: &[u8], rect: [f32; 4], size: (u32, u32), what: &str) {
 }
 
 #[test]
-fn every_console_picture_fills_its_rect_inside_the_console_s_body() {
+fn every_console_picture_fills_its_rect_with_black_round_it() {
     let Ok(surface) = HeadlessSurface::new() else {
         return;
     };
@@ -128,6 +126,8 @@ fn every_console_picture_fills_its_rect_inside_the_console_s_body() {
         (Platform::Ps1, (368, 240)),
         (Platform::Ps1, (640, 480)),
         (Platform::Ps1, (256, 240)),
+        (Platform::Md, (320, 224)),
+        (Platform::Md, (256, 224)),
     ] {
         for mode in [VideoMode::Actual, VideoMode::Stretch] {
             let (px, rect) = draw(&mut c, platform, mode, &located(size.0, size.1), size);

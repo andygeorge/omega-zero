@@ -369,8 +369,41 @@ fn a_snes_game_is_twice_its_size_in_the_middle_of_every_canvas() {
         assert_eq!(
             s.bands.len(),
             4,
-            "{c:?}: the console's body is not all round the picture"
+            "{c:?}: the picture does not stand clear of every edge of the canvas"
         );
+    }
+}
+
+#[test]
+fn a_television_s_console_has_black_round_its_picture_and_a_handheld_its_console_s_body() {
+    use omega_ui::BEZEL_FILL;
+    use omega_zero::video_mode::surround;
+
+    const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+    assert_ne!(
+        BEZEL_FILL, BLACK,
+        "the body would not show against the black"
+    );
+    assert_eq!(
+        PLATFORMS.len() + CONSOLES.len(),
+        Platform::ALL.len(),
+        "a system is neither a handheld nor a television's console here"
+    );
+    for platform in PLATFORMS {
+        assert_eq!(surround(platform), BEZEL_FILL, "{platform:?}");
+    }
+    for platform in CONSOLES {
+        assert_eq!(surround(platform), BLACK, "{platform:?}");
+    }
+
+    // the bars this is for: a Mega Drive game at its actual size or at 4:3 on 720x480
+    for (mode, rect, beside) in [
+        (VideoMode::Actual, [40.0, 16.0, 640.0, 448.0], 4),
+        (VideoMode::Aspect, [40.0, 0.0, 640.0, 480.0], 2),
+    ] {
+        let s = screen_on_frame(Canvas::WIDE, Platform::Md, mode, (320, 224));
+        assert_eq!(s.view.rect, rect, "{mode:?}");
+        assert_eq!(s.bands.len(), beside, "{mode:?}");
     }
 }
 

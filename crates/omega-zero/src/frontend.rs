@@ -7,8 +7,7 @@ use omega_store::Cart;
 use omega_ui::{
     bezel_mark_face, chip_face, chip_face_in, chip_shadow_face, chip_shadow_face_in,
     generated_face, lid_shadow_face, mark_height, mark_rect, model_shadow, rim, socket_face,
-    wallpaper_face, wears_label, CartFace, CartMeshes, CartModel, UndoFace, BEZEL_FILL,
-    SNES_SOCKETS,
+    wallpaper_face, wears_label, CartFace, CartMeshes, CartModel, UndoFace, SNES_SOCKETS,
 };
 use omega_ui::{overlay_clear, overlay_face, overlay_path};
 
@@ -436,9 +435,10 @@ impl Frontend {
         }
     }
 
-    /// The console's body for the bands the picture leaves, rimmed in black where they meet
-    /// `rimmed`, the picture and the black beside it, with its wordmark printed on the deepest
-    /// band that runs the width of the canvas.
+    /// The bands the picture leaves, painted as `platform`'s surround: a handheld's body, rimmed
+    /// in black where the bands meet `rimmed`, the picture and the black beside it, with its
+    /// wordmark printed on the deepest band that runs the width of the canvas; a television's
+    /// console's black, on which a rim does not show and no mark is printed.
     fn bezel(
         &mut self,
         platform: omega_store::Platform,
@@ -450,7 +450,7 @@ impl Frontend {
         if overlay.is_some() {
             return Some(Bezel {
                 bands,
-                fill: BEZEL_FILL,
+                fill: crate::video_mode::surround(platform),
                 rims: Vec::new(),
                 marks: Vec::new(),
                 overlay,
@@ -475,7 +475,7 @@ impl Frontend {
             .collect();
         Some(Bezel {
             bands,
-            fill: BEZEL_FILL,
+            fill: crate::video_mode::surround(platform),
             rims,
             marks,
             overlay: None,

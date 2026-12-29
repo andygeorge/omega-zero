@@ -8,9 +8,9 @@ use crate::surface::{blit_rect, panel_rect, GfxError, Rotation, Surface};
 
 pub const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-/// The console's body around a picture that does not fill the canvas: the bands it leaves,
-/// painted `fill`, the screen's black rims where they meet the picture, the marks printed on
-/// them, and an overlay laid over all of it.
+/// What is around a picture that does not fill the canvas: the bands it leaves, painted `fill`
+/// (a handheld's body, or a television's black), the screen's black rims where they meet the
+/// picture, the marks printed on them, and an overlay laid over all of it.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Bezel {
     pub bands: Vec<[f32; 4]>,

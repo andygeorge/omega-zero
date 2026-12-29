@@ -13,11 +13,10 @@ use omega_gfx::{out_h, out_w, Bezel, Compositor, Draw, HeadlessSurface};
 use omega_input::{Btn, InputSource, Millis, RawEvent};
 use omega_power::SimPlatform;
 use omega_store::{write_app_state, write_selected_core, AppState, Core, Platform};
-use omega_ui::BEZEL_FILL;
 use omega_zero::frontend::Frontend;
 use omega_zero::label_sync::{LabelJob, LabelJobs, LabelNews, Quota};
 use omega_zero::opening::Facts;
-use omega_zero::video_mode::{screen, screen_for, VideoMode};
+use omega_zero::video_mode::{screen, screen_for, surround, VideoMode};
 use omega_zero::wifi::{SimWifi, WifiJob, WifiJobs, WifiNews};
 
 const FPS: f64 = 60.0;
@@ -884,7 +883,7 @@ fn main() {
                 compositor.set_game_view(screen.view);
                 compositor.set_bezel((!screen.bands.is_empty()).then(|| Bezel {
                     bands: screen.bands,
-                    fill: BEZEL_FILL,
+                    fill: surround(platform),
                     ..Bezel::default()
                 }));
                 compositor.set_screen_power(power);
@@ -914,7 +913,7 @@ fn main() {
             compositor.set_game_view(screen.view);
             compositor.set_bezel((!screen.bands.is_empty()).then(|| Bezel {
                 bands: screen.bands,
-                fill: BEZEL_FILL,
+                fill: surround(platform),
                 ..Bezel::default()
             }));
             compositor.set_screen_power(1.0);

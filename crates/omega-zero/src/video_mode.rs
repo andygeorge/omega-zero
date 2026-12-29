@@ -1,7 +1,8 @@
 use std::path::Path;
 
-use omega_gfx::{canvas, Canvas, Filter, GameView, SCALE, SRC_H, SRC_W, WHOLE_TEXTURE};
+use omega_gfx::{canvas, Canvas, Filter, GameView, BACKDROP, SCALE, SRC_H, SRC_W, WHOLE_TEXTURE};
 use omega_store::{ini, Platform, ScreenFilter};
+use omega_ui::BEZEL_FILL;
 
 pub const VIDEO_MODE_FILE: &str = "Config/video_mode.ini";
 
@@ -114,8 +115,8 @@ pub fn source_rect(platform: Platform, mode: VideoMode) -> [f32; 4] {
 }
 
 /// How the game sits on the canvas for one picture mode: the live view, the view a save
-/// state's screenshot is shown in, and the bands of canvas the picture leaves for the
-/// console's body.
+/// state's screenshot is shown in, and the bands of canvas the picture leaves, which are
+/// painted as [`surround`] says.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Screen {
     pub view: GameView,
@@ -140,6 +141,18 @@ fn is_console(platform: Platform) -> bool {
         platform,
         Platform::Snes | Platform::Ps1 | Platform::Pce | Platform::Nes | Platform::Md
     )
+}
+
+/// The colour of the bands a picture of `platform` leaves. A handheld's screen is in its
+/// console's face, so its bands are the console's body. A television's console has no body
+/// round its picture: what a television shows beside a picture is black, and a body's grey
+/// there reads as a fault in the picture.
+pub fn surround(platform: Platform) -> [f32; 4] {
+    if is_console(platform) {
+        BACKDROP
+    } else {
+        BEZEL_FILL
+    }
 }
 
 /// The GBA frame at three panel pixels to a game pixel, which every canvas but 640x480 holds.
@@ -272,8 +285,8 @@ const SNES_W: f32 = 256.0;
 /// picture, as a television showed them.
 const MD_W: f32 = 320.0;
 
-/// A television's console's game on a television's screen, centred with the console's body
-/// around it, every frame size drawn through the sharp filter into the same rect.
+/// A television's console's game on a television's screen, centred with black around it
+/// ([`surround`]), every frame size drawn through the sharp filter into the same rect.
 ///
 /// The SNES at its actual size is twice its 256 pixels and its lines, 512x448 (512x478 for a
 /// game showing its overscan), on every canvas: 3x would not fit any of them. A hi-res frame,
