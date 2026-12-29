@@ -87,6 +87,29 @@ jobs:
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
 
+      - uses: actions/checkout@v7
+        if: steps.plan.outputs.tag != ''
+
+      - name: Check that the crates' version is the tag's
+        if: steps.plan.outputs.tag != ''
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -eu
+          # About shows the crates' version, not the tag. Without this a console would name
+          # the release before the one it runs, as v1.3.0-rc.4 did.
+          want="${TAG#v}"
+          good=true
+          for manifest in crates/*/Cargo.toml; do
+            # the version under [package], not one of a dependency's
+            have="$(awk -F '"' '/^\[/ { pkg = ($0 == "[package]") } pkg && /^version *=/ { print $2; exit }' "$manifest")"
+            if [ "$have" != "$want" ]; then
+              echo "::error file=$manifest::The version is '$have' and the tag is $TAG. Set every crate to $want first"
+              good=false
+            fi
+          done
+          [ "$good" = true ]
+
   grout:
     name: libgrout
     # Grout builds its library with docker, which the card tree's container has not got. So it
