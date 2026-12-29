@@ -15,7 +15,7 @@
 
 What's been added in this fork (see [changelog](CHANGELOG.md) for more detail):
 
-- RomM support: remote "Install on device", save sync support, and a ScreenScraper fallback for cartridge art
+- RomM support: remote "Install on device", save sync support, and box art from RomM as the label of a cart ScreenScraper has none for
 - additional systems: NES (FCEUmm), Genesis/Mega Drive (Genesis Plus GX), and PC Engine (Beetle PCE Fast)
 - in-game filter switching (SELECT+X): LCD, grid, dot for GB/GBC/GBA; scanlines and CRT for the rest
 - in-game resolution/ratio switch per system: integer, 4:3 and stretched on SELECT+Y, and a 10:9 size for Game Boy games
@@ -58,7 +58,7 @@ Own an untested one? A [device report](https://github.com/oauramos/omega-zero/wi
 
 Where a system has two cores, X on the shelf picks one for each cart.
 
-- a shelf per system: low-poly carts and discs drawn like PS1-era 3D, with label scans from ScreenScraper; each game is the cart of its region
+- a shelf per system: low-poly carts and discs drawn like PS1-era 3D, with label scans from ScreenScraper, or box art from RomM where ScreenScraper has no label; each game is the cart of its region
 - A drops the cart into the handheld, and the game comes on like a tube TV
 - boot screen in the style of Mega Man X5's terminal: memory, chip and battery
 - resume on boot, save states, rewind (not on PlayStation), fast-forward, and turbo on held X and Y (GB/GBC/GBA/NES)

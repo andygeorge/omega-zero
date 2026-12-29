@@ -32,6 +32,7 @@ for t in card/test-*.sh; do sh "$t"; done
 - A test that needs a core returns early and passes when the core is not in `vendor/`. CI builds no cores. Some of these tests print "skipping" (seen only with `-- --nocapture`), some print nothing. Do not say a core path is tested unless you saw the core load.
 - The `rumble` and `netpacket` tests of `omega-retro` look for `mgba_libretro.dylib` by name, so they never run on Linux.
 - The tests open each core they find in `vendor/` by its name. Cores built for the handheld (arm64) in `vendor/` make them fail on an x86-64 host. That is the host, not the code.
+- Grout is a stand-in in the tests (`Fake` in `tests/suite/romm.rs`), which answers what a test tells it to. That Grout's `fetch.art` writes a cover where `label_path` looks is not tested: check it against Grout's source when `GROUT_COMMIT` or the `[art]` section changes.
 - Tests that open a real `Session`, as `sfx::a_clip_plays_with_no_core_running` does, need an audio device.
 
 ## Layout
@@ -83,6 +84,7 @@ To add a screen, follow `screens/controls.rs`, a simple one with all the parts: 
 ### Things that go together
 
 - `romm/firmware.toml` and `SLUGS` in `romm/jobs.rs`.
+- `[art]` in `romm/firmware.toml` and `label_path` in `label_sync.rs`. Grout writes a game's box art where the definition says, and the shelf looks for it where `label_path` says: `Labels/<system folder>/<ROM's name>.png` for both.
 - A new core. In `taskfile.yml`: its `*_COMMIT` pin, a `core:<name>` task, the deps of `cores:device`, `DEVICE_CORES` and `SOURCE_CORES`. Then `cores/<name>/build.sh`, the default in `scripts/console.sh`, the checks in `.github/workflows/release.yml`, and `licenses/`. In the code: `Core` in `omega-store/src/core.rs`, and the matches in `omega-zero/src/core.rs`, `romm/game.rs` and `omega-ui/src/board.rs`. Commit `683ce69` (FCEUmm) shows all of it. A core that ships must ship with its source and its patches.
 - A new Grout pin (`GROUT_COMMIT`): `licenses/grout-*` and `licenses/sigil-*`.
 - A change to a core is a patch in `cores/<name>/`. The source trees in `target-device/<name>` are wiped by a build. The patches are `-text` in `.gitattributes`: do not let a tool change their line endings.
