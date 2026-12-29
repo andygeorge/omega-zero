@@ -11,6 +11,19 @@
 <a href="https://github.com/oauramos/omega-zero/wiki"><b>Upstream's wiki</b></a>
 </p>
 
+## New in this fork
+
+What's been added in this fork (see [changelog](CHANGELOG.md) for more detail):
+
+- RomM support: remote "Install on device" and save sync support
+- additional systems: NES (FCEUmm), Genesis/Mega Drive (Genesis Plus GX), and PC Engine (Beetle PCE Fast)
+- in-game filter switching (SELECT+X): LCD, grid, dot for GB/GBC/GBA; scanlines and CRT for the rest
+- in-game resolution/ratio switch per system: integer, 4:3 and stretched on SELECT+Y, and a 10:9 size for Game Boy games
+- game deletion (Y on the shelf): deletes ROM and keeps its save
+- boot scripting and SSH key support: `Config/boot.sh`, a boot script of your own, and `Config/authorized_keys`, which also works where BaseOS keeps `/` read-only.
+- power light turned off during gaming
+- confirmed support for RG34XX SP and the RG34XX
+
 <img src="site/media/readme/supported-devices.png" width="760" alt="">
 
 ## Supported devices
@@ -45,21 +58,23 @@ Own an untested one? A [device report](https://github.com/oauramos/omega-zero/wi
 
 Where a system has two cores, X on the shelf picks one for each cart.
 
-- A shelf for each system, low-poly and drawn the way a PlayStation drew 3D, with real label scans from ScreenScraper. A game stands as the cart of its region: a Game Pak or a Famicom cart, a SNES or a Super Famicom cart, a Mega Drive or a Genesis cart, a HuCard or a TurboChip. A PlayStation game is its disc, or a stack of them. A pulls the cart down into the handheld, and the game comes on like a tube TV. At power-on, an opening in the style of Mega Man X5's boot terminal tells you the handheld's memory, chip and battery.
-- Picture sizes, kept per system. GBA fills the width of a 640x480 screen. A Game Boy game goes from 3x to its own 10:9 to stretched on L1, and back on R1. SELECT+Y takes the other systems round integer, 4:3 and stretched.
-- Screen looks on SELECT+X, kept per system: LCD, grid and dot for the Game Boys and the GBA, ported from slot's, and scanlines and CRT for the rest. Screen Filter on SHARP, in Settings, draws none of them and no LCD mask.
-- In a game, SELECT+Up and Down set the brightness, and SELECT+Left and Right the blue light filter, which warms the picture in nine steps.
-- Resume on boot, save states, rewind (not on the PlayStation), fast-forward, and turbo on held X and Y for the Game Boys, the GBA and the NES.
-- The Mega Drive's A, B and C are on Y, B and A, and a six-button game's X, Y and Z on L1, X and R1.
-- DISC, on SELECT+MENU in a PlayStation game, puts another disc in. The game resumes with the disc that was in the drive.
-- RomM, on X in Settings: type your server's address and pair with the code or the QR code shown. A game sent from RomM goes onto the card and the shelf. Saves sync, but not for the PlayStation or a GBA game on gpSP: a save is fetched when its game goes in from the shelf, sent when the game comes out or the console sleeps or goes off, and kept for later when RomM cannot be reached. A save changed in both places is yours to settle. Save states do not sync.
-- Y on the shelf opens DELETE: a game's ROM goes off the card, and its save, save states and label stay. Not for PlayStation games, nor for the last two games of a console not paired with RomM.
-- Link play between two handhelds over Wi-Fi, for Game Boy and GBA games: Pokémon trades, Advance Wars, Mario Kart and Tetris.
-- Settings on START, in sliding windows in the style of Mega Man Zero's menus: CONFIGS (Fast Forward, Fast Forward Sound, Colour Correction, Screen Filter, Rumble, Labels) and GENERAL (Date & Time, Network, Bluetooth, Theme, About). A tap of SELECT opens CONTROLS, every button on one panel.
-- Network: home Wi-Fi, network time, and SSH and SFTP, each ON or OFF. SSH's panel, on Y, shows the login and root's random password.
-- Bluetooth, on handhelds that have it: pair, connect or forget a device. Game sound and gamepads over it are still to come.
-- Theme: the background's pattern, motion and colour, which the menus take, and the bottom bar's font.
-- The power light is dark in a game, the red of a low battery aside. To keep it lit, set `play_light=1` in `Config/omega-zero.state` with the console off.
+- a shelf per system: low-poly carts and discs drawn like PS1-era 3D, with label scans from ScreenScraper; each game is the cart of its region
+- A drops the cart into the handheld, and the game comes on like a tube TV
+- boot screen in the style of Mega Man X5's terminal: memory, chip and battery
+- resume on boot, save states, rewind (not on PlayStation), fast-forward, and turbo on held X and Y (GB/GBC/GBA/NES)
+- in-game brightness (SELECT+Up/Down) and blue light filter (SELECT+Left/Right)
+- GB/GBC picture size on L1/R1; GBA fills the width of a 640x480 screen
+- Screen Filter in Settings: SHARP turns off the LCD mask and the SELECT+X filters
+- Mega Drive pad: A, B, C on Y, B, A; a six-button game's X, Y, Z on L1, X, R1
+- PlayStation disc swap (SELECT+MENU); the game resumes with the disc that was in the drive
+- RomM pairing (X in Settings) by code or QR code; no sync for PlayStation saves, GBA saves on gpSP, or save states; a save changed in both places is yours to settle
+- game deletion skips PlayStation games, and the last two games of a console not paired with RomM
+- link play over Wi-Fi between two handhelds (GB/GBC/GBA): Pokémon trades, Advance Wars, Mario Kart, Tetris
+- Settings (START) in sliding windows like Mega Man Zero's menus; a tap of SELECT shows every button on one panel
+- network: home Wi-Fi, network time, SSH and SFTP, each ON or OFF; Y on SSH shows the login and root's random password
+- Bluetooth, on handhelds that have it: pair, connect or forget a device; game sound and gamepads are still to come
+- themes: the background's pattern, motion and colour, and the bottom bar's font
+- `play_light=1` in `Config/omega-zero.state` (set with the console off) keeps the power light lit in a game
 
 <img src="site/media/readme/screens.png" width="760" alt="">
 
