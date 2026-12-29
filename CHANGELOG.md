@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## omega-zero 1.3.0
 
 - A SNES, PlayStation, PC Engine, NES or Mega Drive game whose picture does not fill the screen has black round it, as on a television. The spare screen was painted the dark grey of a handheld's body, which showed as grey bars beside the picture. A Game Boy or GBA game keeps its console's body where its screen leaves room for it.
 - The power light goes dark while a game is in play, as on muOS, and is lit again on the shelf, on the save states' screen, while the console sleeps with a game in it and while it powers off or restarts. The red light of a low battery still shows in a game. To keep the light lit in play, set `play_light=1` in `Config/omega-zero.state` with the console off; Settings has no row for it.
