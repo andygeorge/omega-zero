@@ -92,9 +92,9 @@ pub fn write_video_mode(root: &Path, platform: Platform, mode: VideoMode) -> std
     ini::write(root, VIDEO_MODE_FILE, platform.dir_name(), mode.as_str())
 }
 
-/// The part of the game texture a picture mode shows: a Game Boy game's own window when it is
-/// kept to its shape or stretched, otherwise all of it. A SNES or PlayStation picture fills the
-/// texture, which takes each frame's size.
+/// The part of the game texture the picture is in, as a picture mode shows it: a Game Boy
+/// game's own window when it is kept to its shape or stretched, otherwise all of the texture.
+/// A SNES or PlayStation picture fills the texture, which takes each frame's size.
 pub fn source_rect(platform: Platform, mode: VideoMode) -> [f32; 4] {
     if is_console(platform) {
         return WHOLE_TEXTURE;
@@ -239,24 +239,28 @@ fn lcd(rect: [f32; 4], uv: [f32; 4]) -> GameView {
     }
 }
 
-/// A Game Boy game's own window, `uv` of the texture, kept to its shape and as large as
-/// `within` holds, in the middle of it. `within` is the screen a stretched picture fills, the
-/// 3x frame or all of 640x480, so the picture is 533x480 on every canvas: larger than its
-/// actual size, never larger than stretched, and inside the rect a screenshot is shown in.
-/// That is three and a third panel pixels to a game pixel, no scale for the 3x mask, so it is
-/// drawn through the sharp filter, as a GBA game is on 640x480.
-fn own_shape(within: [f32; 4], platform: Platform, uv: [f32; 4]) -> GameView {
-    let [x, y, sw, sh] = within;
+/// A Game Boy game's screen `within`, its picture kept to its shape: `window` of the texture as
+/// large as `within` holds, in the middle of it, with as much of the frame's black border
+/// beside it as fills the rest. `within` is the screen a stretched picture fills, the 3x frame
+/// or all of 640x480, so the picture is 533x480 on every canvas: larger than its actual size,
+/// never larger than stretched. What it leaves of its screen is the border's black, as at its
+/// actual size, and not the console's body, which a band beside it would be painted as. The
+/// picture is three and a third panel pixels to a game pixel, no scale for the 3x mask, so it
+/// is drawn through the sharp filter, as a GBA game is on 640x480.
+fn own_shape(within: [f32; 4], platform: Platform, window: [f32; 4]) -> GameView {
+    let [_, _, sw, sh] = within;
     let (pw, ph) = platform.picture();
     let (w, h) = largest(sw, sh, pw as f32, ph as f32);
+    let (left, top) = (((sw - w) / 2.0).round(), ((sh - h) / 2.0).round());
+    let [u, v, uw, vh] = window;
     GameView {
-        rect: [
-            x + ((sw - w) / 2.0).round(),
-            y + ((sh - h) / 2.0).round(),
-            w,
-            h,
+        rect: within,
+        uv: [
+            u - left / w * uw,
+            v - top / h * vh,
+            sw / w * uw,
+            sh / h * vh,
         ],
-        uv,
         filter: Filter::Sharp,
     }
 }
@@ -375,14 +379,32 @@ fn around(c: Canvas, r: [f32; 4]) -> Vec<[f32; 4]> {
 }
 
 /// Where the game's own picture lands on the canvas in `view`: the whole frame for a GBA
-/// game, and only its 160x144 window for a Game Boy one, whose frame is bordered.
+/// game, and only its 160x144 window for a Game Boy one, whose frame is bordered. Every layout
+/// puts the picture's edges on whole panel pixels, so they are rounded to them: a view that
+/// shows the window and some of its border does not give them back exactly.
 pub fn picture_rect(platform: Platform, view: GameView) -> [f32; 4] {
     let window = source_rect(platform, VideoMode::Stretch);
     let [rx, ry, rw, rh] = view.rect;
     let [u, v, uw, vh] = view.uv;
-    let x0 = rx + (window[0] - u) / uw * rw;
-    let y0 = ry + (window[1] - v) / vh * rh;
-    let x1 = rx + (window[0] + window[2] - u) / uw * rw;
-    let y1 = ry + (window[1] + window[3] - v) / vh * rh;
+    let x0 = (rx + (window[0] - u) / uw * rw).round();
+    let y0 = (ry + (window[1] - v) / vh * rh).round();
+    let x1 = (rx + (window[0] + window[2] - u) / uw * rw).round();
+    let y1 = (ry + (window[1] + window[3] - v) / vh * rh).round();
     [x0, y0, x1 - x0, y1 - y0]
+}
+
+/// The rect the screen's rims are drawn round: `picture`, taken out to the sides of `view`
+/// where it lies on the top or the bottom edge of it. The border a Game Boy picture kept to its
+/// shape leaves beside it is as black as a rim, and a rim that stopped at the picture's corners
+/// would stand out of that black as a step.
+pub fn rimmed_rect(picture: [f32; 4], view: [f32; 4]) -> [f32; 4] {
+    let [px, py, pw, ph] = picture;
+    let [vx, vy, vw, vh] = view;
+    let on = |a: f32, b: f32| (a - b).abs() < 0.5;
+    if on(py, vy) || on(py + ph, vy + vh) {
+        let (x0, x1) = (px.min(vx), (px + pw).max(vx + vw));
+        [x0, py, x1 - x0, ph]
+    } else {
+        picture
+    }
 }

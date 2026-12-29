@@ -13,26 +13,26 @@ fn area(r: [f32; 4], c: Canvas) -> f32 {
 
 const GB_WINDOW: [f32; 4] = [40.0 / 240.0, 8.0 / 160.0, 160.0 / 240.0, 144.0 / 160.0];
 
-/// Whether `mode` draws `platform`'s picture in its own shape, off the GBA screen's layout.
+/// Whether `mode` draws `platform`'s picture in its own 10:9 shape, through the sharp filter
+/// with some of the frame's border beside it.
 fn keeps_its_shape(platform: Platform, mode: VideoMode) -> bool {
     matches!(platform, Platform::Gb | Platform::Gbc) && mode == VideoMode::Aspect
 }
 
 #[test]
-fn on_720x480_every_picture_but_a_game_boy_s_own_shape_is_the_whole_canvas() {
+fn on_720x480_every_view_is_the_whole_canvas() {
     for platform in PLATFORMS {
         for mode in MODES {
-            if keeps_its_shape(platform, mode) {
-                continue;
-            }
             let s = screen_on(Canvas::WIDE, platform, mode);
             assert_eq!(
                 s.view.rect,
                 [0.0, 0.0, 720.0, 480.0],
                 "{platform:?} {mode:?}"
             );
-            assert_eq!(s.view.uv, source_rect(platform, mode));
-            assert_eq!(s.view.filter, Filter::Lcd3x);
+            if !keeps_its_shape(platform, mode) {
+                assert_eq!(s.view.uv, source_rect(platform, mode));
+                assert_eq!(s.view.filter, Filter::Lcd3x);
+            }
             assert_eq!(s.still.uv, WHOLE_TEXTURE);
             assert!(
                 s.bands.is_empty(),
@@ -100,55 +100,137 @@ fn on_720x720_the_3x_frame_stands_above_the_middle_between_two_bands() {
 #[test]
 fn a_game_boy_game_kept_to_its_shape_is_as_tall_as_its_screen_on_every_canvas() {
     for platform in [Platform::Gb, Platform::Gbc] {
-        for (c, rect, bands) in [
+        for (c, screen, picture) in [
             (
                 Canvas::FOUR_THREE,
+                [0.0, 0.0, 640.0, 480.0],
                 [54.0, 0.0, 533.0, 480.0],
-                vec![[0.0, 0.0, 54.0, 480.0], [587.0, 0.0, 53.0, 480.0]],
             ),
             (
                 Canvas::WIDE,
+                [0.0, 0.0, 720.0, 480.0],
                 [94.0, 0.0, 533.0, 480.0],
-                vec![[0.0, 0.0, 94.0, 480.0], [627.0, 0.0, 93.0, 480.0]],
             ),
             (
                 Canvas::SQUARE,
+                [0.0, 90.0, 720.0, 480.0],
                 [94.0, 90.0, 533.0, 480.0],
-                vec![
-                    [0.0, 0.0, 720.0, 90.0],
-                    [0.0, 570.0, 720.0, 150.0],
-                    [0.0, 90.0, 94.0, 480.0],
-                    [627.0, 90.0, 93.0, 480.0],
-                ],
             ),
         ] {
             let s = screen_on(c, platform, VideoMode::Aspect);
-            assert_eq!(s.view.rect, rect, "{platform:?} {c:?}");
-            let [_, _, w, h] = s.view.rect;
+            assert_eq!(
+                picture_rect(platform, s.view),
+                picture,
+                "{platform:?} {c:?}"
+            );
+            let [_, _, w, h] = picture;
             assert!(
                 (w / h - 160.0 / 144.0).abs() < 0.002,
                 "{platform:?} {c:?}: {w}x{h} is not the Game Boy's 10:9"
             );
             assert_eq!(
-                s.view.uv, GB_WINDOW,
-                "{platform:?} {c:?}: the frame's border is drawn with the picture"
-            );
-            assert_eq!(
-                picture_rect(platform, s.view),
-                rect,
-                "{platform:?} {c:?}: the view is not all picture"
+                s.view.rect, screen,
+                "{platform:?} {c:?}: the view is not the screen a stretched picture fills"
             );
             assert_eq!(
                 s.view.filter,
                 Filter::Sharp,
                 "{platform:?} {c:?}: this is no scale for the 3x mask"
             );
-            assert_eq!(s.bands, bands, "{platform:?} {c:?}");
             assert_eq!(
                 s.still,
                 screen_on(c, platform, VideoMode::Actual).still,
                 "{platform:?} {c:?}: a screenshot is shown at its own size"
             );
+        }
+    }
+}
+
+#[test]
+fn a_game_boy_game_kept_to_its_shape_has_its_frame_s_black_beside_it_not_the_console_s_body() {
+    const NEAR: f32 = 1e-4;
+    for c in Canvas::ALL {
+        for platform in [Platform::Gb, Platform::Gbc] {
+            let at = format!("{c:?} {platform:?}");
+            let s = screen_on(c, platform, VideoMode::Aspect);
+            let [_, py, pw, ph] = picture_rect(platform, s.view);
+            for [x, y, w, h] in s.bands.iter().copied() {
+                assert!(
+                    y + h <= py || y >= py + ph,
+                    "{at}: the band at {x},{y}, {w}x{h}, is the console's body beside the picture"
+                );
+            }
+            assert_eq!(
+                s.bands,
+                screen_on(c, platform, VideoMode::Stretch).bands,
+                "{at}: the screen is not the one a stretched picture fills"
+            );
+
+            // what the view shows beside the picture is the frame's border, which is black
+            let [u, v, uw, vh] = s.view.uv;
+            let [wu, wv, wuw, wvh] = GB_WINDOW;
+            assert!(
+                u >= -NEAR && v >= -NEAR && u + uw <= 1.0 + NEAR && v + vh <= 1.0 + NEAR,
+                "{at}: the view shows more than the frame: {:?}",
+                s.view.uv
+            );
+            assert!(
+                u <= wu + NEAR
+                    && v <= wv + NEAR
+                    && u + uw >= wu + wuw - NEAR
+                    && v + vh >= wv + wvh - NEAR,
+                "{at}: the view shows less than the picture: {:?}",
+                s.view.uv
+            );
+
+            // the view's scale is the picture's: the whole pixels the picture's edges are
+            // rounded to hide no more than a part of one
+            let [_, _, rw, rh] = s.view.rect;
+            let (sx, sy) = (rw / (uw * 240.0), rh / (vh * 160.0));
+            assert!(
+                (sx - pw / 160.0).abs() < 1e-3 && (sy - ph / 144.0).abs() < 1e-3,
+                "{at}: a game pixel is {sx} by {sy} panel pixels"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rim_runs_the_width_of_the_screen_where_the_picture_reaches_its_edge() {
+    use omega_ui::{rim, RIM_W};
+    use omega_zero::video_mode::rimmed_rect;
+
+    // 720x720: the 10:9 picture is on the top and bottom edges of its screen
+    let s = screen_on(Canvas::SQUARE, Platform::Gb, VideoMode::Aspect);
+    let rimmed = rimmed_rect(picture_rect(Platform::Gb, s.view), s.view.rect);
+    assert_eq!(rimmed, [0.0, 90.0, 720.0, 480.0]);
+    assert_eq!(
+        s.bands
+            .iter()
+            .map(|b| rim(*b, rimmed).1)
+            .collect::<Vec<_>>(),
+        vec![
+            Some([0.0, 90.0 - RIM_W, 720.0, RIM_W]),
+            Some([0.0, 570.0, 720.0, RIM_W])
+        ],
+        "a rim stops at the picture's corners, a step out of the black beside it"
+    );
+
+    // nothing else is rimmed another way than it was
+    for c in Canvas::ALL {
+        for platform in PLATFORMS.into_iter().chain(CONSOLES) {
+            for mode in MODES {
+                if keeps_its_shape(platform, mode) {
+                    continue;
+                }
+                let s = screen_on(c, platform, mode);
+                let picture = picture_rect(platform, s.view);
+                assert_eq!(
+                    rimmed_rect(picture, s.view.rect),
+                    picture,
+                    "{c:?} {platform:?} {mode:?}"
+                );
+            }
         }
     }
 }
