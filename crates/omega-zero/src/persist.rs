@@ -85,10 +85,40 @@ pub fn eject(
     write_app_state(root, &state)
 }
 
+/// The part of a save that is the game's own. For a Mega Drive game that is up to the last byte
+/// that is not `0xFF`: Genesis Plus GX gives its save RAM so once it has run a frame, and before
+/// that as the whole 64 KB it can hold, which is `0xFF` wherever the game has written nothing.
+/// The cut is the core's own, so the file is no other than the one a later flush would write.
+/// (The core fills the save RAM of one game it knows by name, Sonic 1 Remastered, with `0x00`,
+/// and that save is 64 KB at all times.) Any other system's save is its own to the last byte,
+/// `0xFF` or not.
+fn own_bytes(platform: Platform, sav: &[u8]) -> &[u8] {
+    if platform != Platform::Md {
+        return sav;
+    }
+    let len = sav
+        .iter()
+        .rposition(|b| *b != 0xff)
+        .map_or(0, |last| last + 1);
+    &sav[..len]
+}
+
+/// Writes a game's save, unless the card has it already, and says if it wrote.
+///
+/// A Mega Drive save is written without the `0xFF` at its end, so a flush before the core's first
+/// frame, as an eject while the cart goes in is, writes the file a flush after it would. One that
+/// is nothing but `0xFF` is no save: nothing is written, and a save on the card stays. A save on
+/// the card that differs only in the `0xFF` at its end is the same save, and stays as it is too:
+/// a file that changes is sent to RomM, and is a conflict there if another device has sent a
+/// newer save.
 pub fn write_sav(root: &Path, platform: Platform, stem: &str, sav: &[u8]) -> std::io::Result<bool> {
+    let sav = own_bytes(platform, sav);
+    if platform == Platform::Md && sav.is_empty() {
+        return Ok(false);
+    }
     let path = sav_path(root, platform, stem);
     if let Some(old) = read_sav(root, platform, stem) {
-        if old == sav {
+        if own_bytes(platform, &old) == sav {
             return Ok(false);
         }
     }
