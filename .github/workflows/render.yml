@@ -1,0 +1,42 @@
+name: render
+
+# The tests that only macOS can run: the render tests, which draw through a headless CGL
+# context, and the two that need an audio device. This is not a job of ci.yml because GitHub
+# does not always have a Mac runner to give. The job then waits 15 minutes and is cancelled
+# with no test run, and that makes its run red, `continue-on-error` or not. Here it can only
+# make its own run red. Run it by hand before a change to what is drawn goes out.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 9 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  render:
+    name: render tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      # With `--all-targets`, as the `screens` and `record` examples build only here.
+      - name: Clippy, host
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Test on the 640x480 canvas
+        run: cargo test --workspace --no-fail-fast
+        env:
+          OMEGA_CANVAS: 640x480

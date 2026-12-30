@@ -23,17 +23,19 @@ for t in card/test-*.sh; do sh "$t"; done
 - On Linux the host build needs `libasound2-dev`, `libudev-dev` and `pkg-config` (Debian names).
 - On Linux, `task check` does not build. Use `--lib --tests` in place of `--all-targets`, and add `--lib --tests` to the test lines. Two examples of `omega-zero`, `screens` and `record`, import `omega_gfx::HeadlessSurface`, which is there only on macOS. No example is linted this way.
 - The `emu` line is `task test:timing`: tests against real time, which need a quiet machine. CI does not run it.
+- CI (`ci.yml`) runs on Linux, with the Linux lines above. `render.yml` runs the full lines on macOS, but only by hand (`gh workflow run render.yml --ref <branch>`) and one time each week: GitHub often has no Mac runner to give, and a job that gets none makes its run red.
 - `task test:one FILTER=<name>` runs the tests whose names have `<name>` in them.
 - Run `shellcheck` on each shell script you change. The scripts in `card/` are POSIX `sh`: CI runs them with dash.
 
 ### What a green run does not prove
 
 - Most render tests are `#![cfg(target_os = "macos")]`: they draw through a headless GL context that only macOS has. On Linux they are compiled out. The faces are still compared with their references there; the composed frame is not. Say so in the pull request. `task screens` and `task screens:compare`, the pixel check before and after a change to what is drawn, are macOS only too.
+- A green `ci` run did not run the render tests, and it did not lint the examples. Only a green `render` run says that. Look for one on the commit before you say the frame is tested.
 - A test that needs a core returns early and passes when the core is not in `vendor/`. CI builds no cores. Some of these tests print "skipping" (seen only with `-- --nocapture`), some print nothing. Do not say a core path is tested unless you saw the core load.
 - The `rumble` and `netpacket` tests of `omega-retro` look for `mgba_libretro.dylib` by name, so they never run on Linux.
 - The tests open each core they find in `vendor/` by its name. Cores built for the handheld (arm64) in `vendor/` make them fail on an x86-64 host. That is the host, not the code.
 - Grout is a stand-in in the tests (`Fake` in `tests/suite/romm.rs`), which answers what a test tells it to. That Grout's `fetch.art` writes a cover where `label_path` looks is not tested: check it against Grout's source when `GROUT_COMMIT` or the `[art]` section changes.
-- Tests that open a real `Session`, as `sfx::a_clip_plays_with_no_core_running` does, need an audio device.
+- Tests that open a real `Session` and look at what was played need an audio device. There are two, `sfx::a_clip_plays_with_no_core_running` and `sfx::a_cart_sound_is_played_at_the_volume_that_is_set`, and `ci.yml` skips them. Do not give them ALSA's null device: it has no clock, and the tests then fail a few times in a hundred.
 
 ## Layout
 
