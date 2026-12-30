@@ -698,6 +698,416 @@ fn a_game_grout_does_not_know_waits_for_one_scan() {
     assert_eq!(issues[0].game, Some(game));
 }
 
+fn untracked() -> Reply {
+    report("skip", "untracked", "skipped")
+}
+
+/// A game Grout does not know, its pull asked for and waiting for the scan that is under way.
+fn waiting_for_a_scan() -> (Rig, Game, i64) {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.reply("sync.run", untracked());
+    r.fake.slow("library.refresh");
+    let refreshes = r.fake.count("library.refresh");
+    r.ask(RommJob::Pull(game.clone(), 1));
+    assert_eq!(r.fake.count("sync.run"), 1);
+    assert_eq!(r.fake.count("library.refresh"), refreshes + 1);
+    assert_eq!(r.ready(), [], "it opened before the card was scanned");
+    let (scan, _) = r.fake.last("library.refresh");
+    (r, game, scan)
+}
+
+#[test]
+fn a_pull_of_a_game_grout_does_not_know_is_asked_again_after_a_scan() {
+    let (mut r, game, scan) = waiting_for_a_scan();
+    r.fake.reply("sync.run", same());
+    r.write_sav(&game, b"old");
+    r.fake.slow("sync.run");
+    r.finish(scan, Ok(json!({})));
+    assert_eq!(r.fake.count("sync.run"), 2);
+    let (pull, args) = r.fake.last("sync.run");
+    assert_eq!(args["phase"], "pre");
+    assert_eq!(r.ready(), [], "the second pull may still be writing");
+    r.write_sav(&game, b"romm's");
+    r.finish(pull, same());
+    let news = r.news();
+    let ready = RommEvent::Ready {
+        game,
+        ticket: 1,
+        pulled: Pulled::New { settled: true },
+    };
+    assert!(news.contains(&ready), "{news:?}");
+    let troubled = |e: &RommEvent| matches!(e, RommEvent::Issues(issues) if !issues.is_empty());
+    assert!(!news.iter().any(troubled), "{news:?}");
+    assert_eq!(r.fake.count("library.refresh"), 2, "one scan was enough");
+}
+
+#[test]
+fn a_pull_waits_for_the_games_of_a_system_the_scan_turned_on() {
+    let (mut r, _, scan) = waiting_for_a_scan();
+    r.fake.reply(
+        "library.platforms",
+        Ok(json!([{ "slug": "gba", "fs_slug": "GBA", "enabled": false }])),
+    );
+    r.finish(scan, Ok(json!({})));
+    assert_eq!(r.fake.count("settings.set_directory_mapping"), 1);
+    let (again, _) = r.fake.last("library.refresh");
+    assert_ne!(scan, again, "its games come with the next refresh only");
+    assert_eq!(r.fake.count("sync.run"), 1);
+    assert_eq!(r.ready(), []);
+    r.fake.reply(
+        "library.platforms",
+        Ok(json!([{ "slug": "gba", "fs_slug": "GBA", "enabled": true }])),
+    );
+    r.fake.reply("sync.run", same());
+    r.finish(again, Ok(json!({})));
+    assert_eq!(r.fake.count("sync.run"), 2);
+    assert_eq!(r.ready(), [Pulled::Same]);
+}
+
+#[test]
+fn a_skip_while_the_card_is_scanned_for_a_game_opens_it_at_once() {
+    let (mut r, _, scan) = waiting_for_a_scan();
+    r.ask(RommJob::Skip);
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::Skipped)]);
+    r.fake.reply("sync.run", same());
+    r.finish(scan, Ok(json!({})));
+    assert_eq!(
+        r.fake.count("sync.run"),
+        1,
+        "a save was asked for under a game that is open"
+    );
+    assert_eq!(r.ready(), []);
+}
+
+#[test]
+fn a_scan_the_player_did_not_wait_out_is_stopped_and_owed_once_the_game_is_out() {
+    let (mut r, _, scan) = waiting_for_a_scan();
+    assert!(!r.fake.was_cancelled(scan));
+    r.ask(RommJob::Skip);
+    assert!(r.fake.was_cancelled(scan), "it goes on beside the game");
+    r.finish(scan, fail("cancelled"));
+    assert_eq!(r.fake.count("library.refresh"), 2, "the game is open");
+    r.ask(RommJob::Free);
+    assert_eq!(
+        r.fake.count("library.refresh"),
+        3,
+        "it was put off as one that failed"
+    );
+    let troubled = |e: &RommEvent| matches!(e, RommEvent::Issues(issues) if issues.iter().any(|i| i.trouble == Trouble::RefreshFailed));
+    assert!(!r.news().iter().any(troubled));
+}
+
+#[test]
+fn a_scan_that_was_not_for_a_game_is_not_stopped_by_a_skip() {
+    let r = rig();
+    r.fake.slow("library.refresh");
+    let mut r = r.up();
+    let (scan, _) = r.fake.last("library.refresh");
+    let game = r.game(Platform::Gba, "A.gba");
+    r.ask(RommJob::Pull(game, 1));
+    r.ask(RommJob::Skip);
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::Skipped)]);
+    assert!(!r.fake.was_cancelled(scan));
+}
+
+/// A game that opened without a scan, by `how`, is opened again while the refresh that turns
+/// its system on runs: it still has its one wait for a scan.
+fn waits_at_its_next_opening(how: fn(&mut Rig)) {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Pull(game.clone(), 1));
+    let (pull, _) = r.fake.last("sync.run");
+    r.fake.slow("library.refresh");
+    how(&mut r);
+    r.finish(pull, untracked());
+    assert_eq!(r.ready().len(), 1, "it opens with the save on the card");
+    r.ask(RommJob::Free);
+    r.ask(RommJob::Online(true));
+    let (first, _) = r.fake.last("library.refresh");
+    r.fake.quick("sync.run");
+    r.fake.reply("sync.run", untracked());
+    r.ask(RommJob::Pull(game, 2));
+    r.fake.reply(
+        "library.platforms",
+        Ok(json!([{ "slug": "gba", "fs_slug": "GBA", "enabled": false }])),
+    );
+    let refreshes = r.fake.count("library.refresh");
+    r.finish(first, Ok(json!({})));
+    assert_eq!(r.fake.count("library.refresh"), refreshes + 1);
+    assert_eq!(
+        r.ready(),
+        [],
+        "its wait was used up by an opening that had none"
+    );
+}
+
+#[test]
+fn a_game_skipped_before_grout_said_it_did_not_know_it_keeps_its_wait_for_a_scan() {
+    waits_at_its_next_opening(|r| r.ask(RommJob::Skip));
+}
+
+#[test]
+fn a_game_that_lost_the_network_before_grout_said_it_did_not_know_it_keeps_its_wait() {
+    waits_at_its_next_opening(|r| r.ask(RommJob::Online(false)));
+}
+
+#[test]
+fn a_game_that_has_had_its_scan_is_not_scanned_for_ahead_of_a_later_pull() {
+    let (mut r, game, scan) = waiting_for_a_scan();
+    r.fake.quick("library.refresh");
+    r.finish(scan, Ok(json!({})));
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::NotInRomm)]);
+    r.ask(RommJob::Free);
+    let refreshes = r.fake.count("library.refresh");
+    // Grout does not know it still, and the scan that is owed for that waits for the game
+    r.ask(RommJob::Pull(game.clone(), 2));
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::NotInRomm)]);
+    let pulls = r.fake.count("sync.run");
+    r.ask(RommJob::Pull(game, 3));
+    assert_eq!(r.fake.count("sync.run"), pulls + 1);
+    assert_eq!(
+        r.fake.count("library.refresh"),
+        refreshes,
+        "the game is open"
+    );
+}
+
+#[test]
+fn a_game_given_up_while_the_card_is_scanned_for_it_is_not_asked_for_again() {
+    let (mut r, _, scan) = waiting_for_a_scan();
+    r.ask(RommJob::Free);
+    r.fake.reply("sync.run", same());
+    r.finish(scan, Ok(json!({})));
+    assert_eq!(r.fake.count("sync.run"), 1);
+    assert_eq!(r.ready(), []);
+}
+
+#[test]
+fn a_game_that_left_the_slot_before_grout_said_it_did_not_know_it_waits_for_no_scan() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Pull(game, 1));
+    let (pull, _) = r.fake.last("sync.run");
+    r.ask(RommJob::Free);
+    r.fake.quick("sync.run");
+    r.fake.reply("sync.run", same());
+    r.finish(pull, untracked());
+    assert_eq!(
+        r.fake.count("library.refresh"),
+        2,
+        "the scan it is owed, as before"
+    );
+    assert_eq!(
+        r.fake.count("sync.run"),
+        1,
+        "a save was asked for with nobody waiting"
+    );
+}
+
+#[test]
+fn a_game_skipped_before_grout_said_it_did_not_know_it_waits_for_no_scan() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Pull(game, 1));
+    let (pull, _) = r.fake.last("sync.run");
+    r.ask(RommJob::Skip);
+    r.finish(pull, untracked());
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::Skipped)]);
+    assert_eq!(r.fake.count("library.refresh"), 1, "the game is open");
+    assert_eq!(r.fake.count("sync.run"), 1);
+}
+
+#[test]
+fn a_game_asked_for_again_waits_for_its_scan_on_the_later_asking() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Pull(game.clone(), 1));
+    let (first, _) = r.fake.last("sync.run");
+    r.ask(RommJob::Pull(game.clone(), 2));
+    r.fake.quick("sync.run");
+    r.fake.reply("sync.run", untracked());
+    r.fake.slow("library.refresh");
+    r.finish(first, untracked());
+    let tickets = |news: Vec<RommEvent>| -> Vec<u64> {
+        news.into_iter()
+            .filter_map(|e| match e {
+                RommEvent::Ready { ticket, .. } => Some(ticket),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        tickets(r.news()),
+        [1],
+        "the later asking waits for the scan"
+    );
+    assert_eq!(r.fake.count("sync.run"), 2);
+    let (scan, _) = r.fake.last("library.refresh");
+    r.fake.reply("sync.run", same());
+    r.finish(scan, Ok(json!({})));
+    assert_eq!(r.fake.count("sync.run"), 3);
+    assert_eq!(tickets(r.news()), [2]);
+}
+
+#[test]
+fn a_game_romm_does_not_have_waits_for_a_scan_once_a_boot() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.reply("sync.run", untracked());
+    r.ask(RommJob::Pull(game.clone(), 1));
+    assert_eq!(r.fake.count("library.refresh"), 2);
+    assert_eq!(r.fake.count("sync.run"), 2);
+    let news = r.news();
+    let ready = RommEvent::Ready {
+        game: game.clone(),
+        ticket: 1,
+        pulled: Pulled::Not(Unsynced::NotInRomm),
+    };
+    assert!(news.contains(&ready), "{news:?}");
+    let told = |e: &RommEvent| matches!(e, RommEvent::Issues(issues) if issues.iter().any(|i| i.trouble == Trouble::NotInRomm));
+    assert!(news.iter().any(told), "{news:?}");
+    r.ask(RommJob::Free);
+    r.fake.slow("library.refresh");
+    r.ask(RommJob::Pull(game, 2));
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::NotInRomm)]);
+    assert_eq!(r.fake.count("sync.run"), 3);
+    assert_eq!(r.fake.count("library.refresh"), 2, "the game is open");
+    r.ask(RommJob::Free);
+    assert_eq!(
+        r.fake.count("library.refresh"),
+        3,
+        "it may be in RomM by now"
+    );
+}
+
+#[test]
+fn a_scan_that_fails_does_not_hold_the_game() {
+    let (mut r, game, scan) = waiting_for_a_scan();
+    r.finish(scan, fail("internal"));
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::NotInRomm)]);
+    assert_eq!(r.fake.count("sync.run"), 2);
+    assert_eq!(
+        r.fake.count("library.refresh"),
+        2,
+        "it is tried again later"
+    );
+    r.ask(RommJob::Free);
+    r.ask(RommJob::Pull(game, 2));
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::NotInRomm)]);
+    assert_eq!(r.fake.count("sync.run"), 3);
+    assert_eq!(r.fake.count("library.refresh"), 2);
+}
+
+#[test]
+fn a_game_grout_does_not_know_opens_at_once_while_no_scan_can_start() {
+    let mut r = rig().up();
+    r.fake.reply("library.refresh", fail("internal"));
+    r.ask(RommJob::SyncAll { migrate: false });
+    assert_eq!(r.fake.count("library.refresh"), 2);
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.reply("sync.run", untracked());
+    r.ask(RommJob::Pull(game, 1));
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::NotInRomm)]);
+    assert_eq!(
+        r.fake.count("sync.run"),
+        1,
+        "asked again with no scan in between"
+    );
+    assert_eq!(r.fake.count("library.refresh"), 2);
+}
+
+#[test]
+fn a_save_that_changed_under_a_game_grout_says_it_does_not_know_opens_the_game() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.write_sav(&game, b"old");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Pull(game.clone(), 1));
+    let (pull, _) = r.fake.last("sync.run");
+    r.write_sav(&game, b"new");
+    r.fake.slow("library.refresh");
+    r.finish(pull, untracked());
+    assert_eq!(r.ready(), [Pulled::New { settled: true }]);
+    assert_eq!(r.fake.count("library.refresh"), 1, "the game is open");
+}
+
+#[test]
+fn a_scan_the_player_did_not_wait_out_goes_no_further_while_the_game_is_open() {
+    let (mut r, _, scan) = waiting_for_a_scan();
+    r.ask(RommJob::Skip);
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::Skipped)]);
+    r.fake.reply(
+        "library.platforms",
+        Ok(json!([{ "slug": "gba", "fs_slug": "GBA", "enabled": false }])),
+    );
+    r.finish(scan, Ok(json!({})));
+    assert_eq!(r.fake.count("library.refresh"), 2, "the game is open");
+    r.ask(RommJob::Free);
+    assert_eq!(r.fake.count("library.refresh"), 3);
+}
+
+#[test]
+fn a_game_taken_off_the_card_and_put_back_waits_for_a_scan_again() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.reply("sync.run", untracked());
+    r.ask(RommJob::Pull(game.clone(), 1));
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::NotInRomm)]);
+    r.ask(RommJob::Free);
+    r.ask(RommJob::Removed(game.clone()));
+    let refreshes = r.fake.count("library.refresh");
+    r.fake.slow("library.refresh");
+    r.ask(RommJob::Pull(game, 2));
+    assert_eq!(r.fake.count("library.refresh"), refreshes + 1);
+    assert_eq!(r.ready(), []);
+}
+
+#[test]
+fn a_game_waits_for_a_scan_again_under_a_new_pairing() {
+    let mut r = rig().up();
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.reply("sync.run", untracked());
+    r.ask(RommJob::Pull(game.clone(), 1));
+    assert_eq!(r.ready(), [Pulled::Not(Unsynced::NotInRomm)]);
+    r.ask(RommJob::Free);
+    r.ask(RommJob::Disconnect);
+    let (watch, _) = r.fake.last("installs.watch");
+    r.finish(watch, fail("cancelled"));
+    r.ask(RommJob::Start(conf()));
+    r.news();
+    let refreshes = r.fake.count("library.refresh");
+    r.fake.slow("library.refresh");
+    r.ask(RommJob::Pull(game, 2));
+    assert_eq!(r.fake.count("library.refresh"), refreshes + 1);
+    assert_eq!(r.ready(), []);
+}
+
+#[test]
+fn a_save_to_send_waits_while_the_card_is_scanned_for_a_game_that_opens() {
+    let mut r = rig().up();
+    let other = r.game(Platform::Gba, "B.gba");
+    let game = r.game(Platform::Gba, "A.gba");
+    r.fake.slow("sync.run");
+    r.ask(RommJob::Pull(game, 1));
+    let (pull, _) = r.fake.last("sync.run");
+    r.ask(RommJob::Push(other));
+    r.fake.quick("sync.run");
+    r.fake.reply("sync.run", pushed());
+    r.fake.slow("library.refresh");
+    r.finish(pull, untracked());
+    assert_eq!(r.fake.count("library.refresh"), 2);
+    assert_eq!(
+        r.fake.count("sync.run"),
+        1,
+        "the scan the game waits for comes first"
+    );
+}
+
 #[test]
 fn the_library_is_left_alone_while_a_game_is_open() {
     let mut r = rig();
