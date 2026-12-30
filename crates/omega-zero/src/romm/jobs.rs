@@ -418,6 +418,11 @@ pub struct Runner {
     unknown: HashSet<Game>,
     /// Those the last scan was meant to find.
     scanned: HashSet<Game>,
+    /// The game whose pull waits for the card to be scanned again, Grout not having known it.
+    scan_for: Option<Game>,
+    /// Games whose pull has waited for a scan since the boot. None waits for a second: a game
+    /// RomM does not have would be held up at every opening.
+    sought: HashSet<Game>,
     watch_at: Option<Instant>,
     refresh_at: Option<Instant>,
     push_at: Option<Instant>,
@@ -520,6 +525,8 @@ impl Runner {
             refresh_wanted: false,
             unknown: HashSet::new(),
             scanned: HashSet::new(),
+            scan_for: None,
+            sought: HashSet::new(),
             watch_at: None,
             refresh_at: None,
             push_at: None,
@@ -762,6 +769,7 @@ impl Runner {
     fn forget(&mut self, game: &Game) {
         self.unknown.remove(game);
         self.scanned.remove(game);
+        self.sought.remove(game);
         self.game_at.remove(game);
         self.going.take_if(|(g, _)| g == game);
         let listed = self.pending.all().into_iter().find(|(g, _)| g == game);
@@ -912,6 +920,7 @@ impl Runner {
         self.refresh_wanted = false;
         self.unknown.clear();
         self.scanned.clear();
+        self.sought.clear();
         self.ids.clear();
         self.issues.clear();
         self.publish();
@@ -937,11 +946,14 @@ impl Runner {
         self.skipped = true;
         let held = self.held.clone();
         self.refuse_resolves(|g| Some(g) == held.as_ref());
+        // the scan the game waited for is not to go on beside it: it is owed again after it
+        let scan = self.scan_for.is_some();
         for running in &mut self.calls {
             let Call::Main(main) = &running.call else {
                 continue;
             };
-            if self.held.is_some() && main.writes() == self.held.as_ref() {
+            let writes = self.held.is_some() && main.writes() == self.held.as_ref();
+            if writes || (scan && *main == Main::Refresh) {
                 running.stop = true;
             }
         }
@@ -1075,6 +1087,16 @@ impl Runner {
         if let Some((game, keep)) = self.resolves.pop_front() {
             return Some(Main::Resolve(game, keep));
         }
+        // a pull Grout did not know the game of is asked again once the card has been scanned,
+        // which no game is open to be disturbed by yet
+        let waits = |(game, _): &(Game, u64)| self.scan_for.as_ref() == Some(game);
+        if self.pull.as_ref().is_some_and(waits) && self.refresh_wanted && due(self.refresh_at, now)
+        {
+            return Some(Main::Refresh);
+        }
+        // the scan is done, or failed and is not to be tried yet, or the game no longer waits:
+        // the pull says what it can
+        self.scan_for = None;
         if let Some((game, ticket)) = self.pull.take() {
             return Some(Main::Pull(game, ticket));
         }
@@ -1304,6 +1326,20 @@ impl Runner {
         }
         match main {
             Main::Refresh | Main::Cover(_) => {}
+            // the game waits for the scan that may find it, and its pull is asked again then
+            Main::Pull(game, ticket)
+                if scan_first
+                    && replaced.is_none()
+                    && !self.skipped
+                    && self.online
+                    && self.pull.is_none()
+                    && self.held.as_ref() == Some(&game)
+                    && due(self.refresh_at, now)
+                    && self.sought.insert(game.clone()) =>
+            {
+                self.scan_for = Some(game.clone());
+                self.pull = Some((game, ticket));
+            }
             Main::Pull(game, ticket) => {
                 let pulled = match (outcome, replaced) {
                     (_, Some(settled)) => Pulled::New { settled },
@@ -1387,6 +1423,8 @@ impl Runner {
                 match e.code.as_str() {
                     "unauthorized" | "not_configured" => self.unpair(),
                     "busy" => self.refresh_at = Some(now + BUSY),
+                    // stopped for a game that opened: it has its turn once the game is out
+                    "cancelled" => {}
                     "server_unreachable" | "rate_limited" => {
                         self.reached(false);
                         self.refresh_at = Some(now + RETRY);
