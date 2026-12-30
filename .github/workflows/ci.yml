@@ -38,25 +38,40 @@ jobs:
 
   test:
     name: tests
-    # The render tests draw through a headless CGL context, so they only run on macOS.
-    runs-on: macos-latest
+    # On Linux, where a runner is there when the job asks for one. The render tests are
+    # compiled out here: render.yml runs them on macOS.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install the host build's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev pkg-config
 
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
 
-      # On macOS, where the render tests and the screens example find their headless GL.
+      # Not `--all-targets`: the `screens` and `record` examples build only on macOS.
       - name: Clippy, host
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --lib --tests -- -D warnings
 
+      # The two tests that are skipped need an audio device, and a runner has none. ALSA's
+      # null device is no answer: it has no clock, so it empties the queue before the test
+      # looks at it, and the tests fail a few times in a hundred.
       - name: Test
-        run: cargo test --workspace --no-fail-fast
+        run: >-
+          cargo test --workspace --lib --tests --no-fail-fast --
+          --skip a_clip_plays_with_no_core_running
+          --skip a_cart_sound_is_played_at_the_volume_that_is_set
 
       - name: Test on the 640x480 canvas
-        run: cargo test --workspace --no-fail-fast
+        run: >-
+          cargo test --workspace --lib --tests --no-fail-fast --
+          --skip a_clip_plays_with_no_core_running
+          --skip a_cart_sound_is_played_at_the_volume_that_is_set
         env:
           OMEGA_CANVAS: 640x480
 
