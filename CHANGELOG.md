@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## omega-zero 1.4.0
 
 - A thumbstick moves as the d-pad does, in the menus and in every game, on a handheld that has sticks. Settings has a new row, Pad, which opens a screen with two rows: RUMBLE, which was a row of Settings until now, and STICKS, which picks the stick that stands in for the d-pad: LEFT, RIGHT, BOTH or OFF. It starts on LEFT. A stick presses a direction past half of its way, and a corner presses two. Where the d-pad and a stick point opposite ways the d-pad counts, and of two sticks the left one. No game gets a stick as an analogue one. Tried on the RG34XX SP.
 - The shelf shows the name of the cart it is on, under the carts. Box art and some label scans do not say which game a cart is, and two hacks of one game can have the same art. The name is the one a plain label prints: the file's name without its tags, such as `(USA)`; where two carts of a shelf would then read the same, each shows its whole name, tags and all. A name too long for the screen is cut with `…`, and keeps its tags where it shows them. The name fades as the cart goes into the handheld, and while the core picker is open.
