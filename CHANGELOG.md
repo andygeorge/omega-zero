@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The shelf shows the name of the cart it is on, under the carts. Box art and some label scans do not say which game a cart is, and two hacks of one game can have the same art. The name is the one a plain label prints: the file's name without its tags, such as `(USA)`; where two carts of a shelf would then read the same, each shows its whole name, tags and all. A name too long for the screen is cut with `…`, and keeps its tags where it shows them. The name fades as the cart goes into the handheld, and while the core picker is open.
+- A cart ScreenScraper has no label scan for, or does not know, takes its game's box art from your RomM server as its label, where the console is paired with one and the game is in its library. Fetch Labels asks RomM by itself, after ScreenScraper, and counts such a cart with its new labels. Box art is not the shape of a label, so it is cut to fit, from its middle. A label of your own is never replaced, and a PlayStation game is not asked about: RomM's art is of the game, not of each disc.
+
 ## omega-zero 1.3.0
 
 - A SNES, PlayStation, PC Engine, NES or Mega Drive game whose picture does not fill the screen has black round it, as on a television. The spare screen was painted the dark grey of a handheld's body, which showed as grey bars beside the picture. A Game Boy or GBA game keeps its console's body where its screen leaves room for it.

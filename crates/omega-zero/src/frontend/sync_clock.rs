@@ -1,9 +1,12 @@
-//! The shelf's system (or the letter jumped to) in the bar's pill, the alert a refused cart comes
-//! out with, and the Date & Time panel. The top bar prints its clock and the battery's charge in
-//! its own ink (sync_top_bar.rs), over the shelf and over the save-state switcher alike.
+//! The shelf's system (or the letter jumped to) in the bar's pill, the name under the cart the
+//! shelf is on, the alert a refused cart comes out with, and the Date & Time panel. The top bar
+//! prints its clock and the battery's charge in its own ink (sync_top_bar.rs), over the shelf and
+//! over the save-state switcher alike.
 
 use omega_gfx::{Compositor, TexId};
+use omega_store::Platform;
 use omega_ui::kit::action::pill_face;
+use omega_ui::kit::text::caption_face;
 use omega_ui::{alert_face, Field};
 
 use crate::app::App;
@@ -21,6 +24,10 @@ pub(crate) struct Clocks {
     platform_tex: Option<TexId>,
     /// The refused cart's alert, baked again when the palette changes.
     alert: Baked<u8>,
+    /// Whose name is under the shelf's cart, how many carts stand with it, which decides
+    /// whether its tags are shown, and the palette colour it was baked in; and its texture.
+    cart_name: Option<(Platform, String, usize, u8)>,
+    cart_name_tex: Option<TexId>,
 }
 
 pub(crate) fn sync_clock(app: &mut App, compositor: &mut Compositor, clocks: &mut Clocks) {
@@ -51,5 +58,17 @@ pub(crate) fn sync_clock(app: &mut App, compositor: &mut Compositor, clocks: &mu
             app.set_shelf_platform_face(id, face.w);
         }
         clocks.platform = named;
+    }
+    let carts = app.shelf().carts.len();
+    let picked = app
+        .cart_picked()
+        .map(|(platform, stem)| (platform, stem.to_string(), carts, colour));
+    if picked != clocks.cart_name {
+        if let Some(name) = app.cart_name() {
+            let face = caption_face(&name, app.palette());
+            let id = upload_nearest(compositor, &mut clocks.cart_name_tex, &face);
+            app.set_cart_name_face(id, face.w);
+        }
+        clocks.cart_name = picked;
     }
 }

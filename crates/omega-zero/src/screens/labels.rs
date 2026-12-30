@@ -88,7 +88,8 @@ impl App {
             ),
             LabelsOutcome::Sync if self.online() => {
                 let wants = self.label_wants();
-                self.labels.start(wants);
+                let covers = self.romm.covers();
+                self.labels.start(wants, covers);
             }
             LabelsOutcome::Sync | LabelsOutcome::Stay => {}
         }

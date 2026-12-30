@@ -119,6 +119,16 @@ shelf, and sinks with the shelf's actions when the bar changes them. L1 and R1 c
 the pill rises into place with the new one over 220 ms; a letter jumped to with Up or Down shows in
 it for about 2.2 s, then the system rises back. It is gone while the core picker is open.
 
+The cart the shelf is on has its name under it: one line in the middle of the screen, 5 pixels over
+the bar, cream with a dark pixel all round its ink, as `caption_face` in
+`crates/omega-ui/src/kit/text.rs` draws it, so that it reads on any wallpaper. The name is the one
+the cart's label would print, the file's name without its tags; where two carts of the shelf would
+read the same, each shows its whole name, tags and all. A name too wide for the screen, less 8
+pixels at each side, ends in `…`. It slides with the carts, fades out in the first quarter of a
+cart's way into the handheld and comes back in the last quarter of its way out. It fades out as
+the core picker opens and back in as it shuts. A name with its tags that is too wide is cut in its
+middle and keeps them. It has no mock-up in `flow.html` yet and no reference picture.
+
 ## Pages around the menus
 
 The last five components are for pages about omega-zero rather than its screens: the site

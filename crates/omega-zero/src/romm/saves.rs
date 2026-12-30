@@ -12,6 +12,7 @@ use super::jobs::{
     Issue, Keep, Needed, NoRomm, PairFail, Pulled, RommEvent, RommJob, RommJobs, Trouble,
 };
 use super::pending::Pending;
+use crate::label_sync::Covers;
 
 /// How long a game waits for its save before it goes on with the one on the card.
 pub const PULL_WAIT_MS: Millis = 5_000;
@@ -123,6 +124,11 @@ impl Saves {
 
     pub fn paired(&self) -> bool {
         self.conf.paired()
+    }
+
+    /// A way to ask RomM for a game's box art as its label, for a sync of labels to keep.
+    pub fn covers(&self) -> Box<dyn Covers> {
+        self.jobs.covers()
     }
 
     /// Whether a game that opens has to ask first.

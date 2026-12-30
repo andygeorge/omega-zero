@@ -15,11 +15,12 @@
 
 What's been added in this fork (see [changelog](CHANGELOG.md) for more detail):
 
-- RomM support: remote "Install on device" and save sync support
+- RomM support: remote "Install on device", save sync support, and box art from RomM as the label of a cart ScreenScraper has none for
 - additional systems: NES (FCEUmm), Genesis/Mega Drive (Genesis Plus GX), and PC Engine (Beetle PCE Fast)
 - in-game filter switching (SELECT+X): LCD, grid, dot for GB/GBC/GBA; scanlines and CRT for the rest
 - in-game resolution/ratio switch per system: integer, 4:3 and stretched on SELECT+Y, and a 10:9 size for Game Boy games
 - game deletion (Y on the shelf): deletes ROM and keeps its save
+- the name of the cart the shelf is on, under the carts: box art does not always say which game it is, and two hacks can have the same art
 - boot scripting and SSH key support: `Config/boot.sh`, a boot script of your own, and `Config/authorized_keys`, which also works where BaseOS keeps `/` read-only.
 - power light turned off during gaming
 - confirmed support for RG34XX SP and the RG34XX
@@ -58,7 +59,7 @@ Own an untested one? A [device report](https://github.com/oauramos/omega-zero/wi
 
 Where a system has two cores, X on the shelf picks one for each cart.
 
-- a shelf per system: low-poly carts and discs drawn like PS1-era 3D, with label scans from ScreenScraper; each game is the cart of its region
+- a shelf per system: low-poly carts and discs drawn like PS1-era 3D, with label scans from ScreenScraper, or box art from RomM where ScreenScraper has no label; each game is the cart of its region
 - A drops the cart into the handheld, and the game comes on like a tube TV
 - boot screen in the style of Mega Man X5's terminal: memory, chip and battery
 - resume on boot, save states, rewind (not on PlayStation), fast-forward, and turbo on held X and Y (GB/GBC/GBA/NES)
@@ -132,7 +133,7 @@ omega-zero is made by **Otávio ([@oauramos](https://github.com/oauramos))**. Th
 - The cores are those of the table above; Supafaust and Beetle PCE Fast are Mednafen's snes_faust and pce_fast. Their licences and patches, and the source of all but mGBA, ship in `System/licenses/`.
 - Type is [Pixel Code](https://github.com/qwerasd205/PixelCode) by Qwerasd (SIL OFL 1.1); every icon is drawn as pixel art. The LCD mask is derived from GigaHerz's LCD3x.
 - RomM is reached through [Grout](https://github.com/rommapp/grout)'s library (MIT), which holds [argosy-sigil](https://github.com/rommapp/argosy-sigil) (MPL-2.0); their licences ship in `System/licenses/` too.
-- Cart labels come from [ScreenScraper](https://www.screenscraper.fr), fetched with your own account.
+- Cart labels come from [ScreenScraper](https://www.screenscraper.fr), fetched with your own account. A cart it has no label for takes its box art from your RomM server, where there is one.
 
 omega-zero is licensed under the GPL-3.0-or-later; see [LICENSE](LICENSE). It began in October 2026 as a modified version of slot. It is written with Claude, and reviewed and tested by its maintainer. The site and these pictures are drawn with its UI kit, [`assets/ui`](assets/ui).
 

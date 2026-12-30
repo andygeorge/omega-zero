@@ -353,6 +353,8 @@ pub struct App {
     /// The top bar's clock, figure and bolt, baked in its ink.
     pub(crate) top_readouts: Readouts,
     pub(crate) shelf_platform: omega_ui::Printed,
+    /// The name under the cart the shelf is on, as it was last baked.
+    pub(crate) cart_name: Option<crate::screens::shelf::CartName>,
     pub(crate) name_pending: bool,
     /// A game's start took omega-zero down last time: the boot leaves it on the shelf, or the
     /// seated cart where that game is not there, rather than resume either.
@@ -537,6 +539,7 @@ impl App {
             wallpaper: None,
             top_readouts: Readouts::default(),
             shelf_platform: omega_ui::Printed::default(),
+            cart_name: None,
             name_pending: false,
             hold_resume: false,
             pill_letter: None,
@@ -2369,6 +2372,7 @@ impl App {
                 if !resumed {
                     self.shelf()
                         .draw_row(Some(cart), 0.0, self.seat(), 1.0, out);
+                    self.draw_cart_name(Self::cart_name_alpha(self.seat()), out);
                     self.draw_top_bar(out);
                 }
                 self.dive(cart, self.seat(), out);
@@ -2376,6 +2380,7 @@ impl App {
             Phase::Ejecting { cart, .. } => {
                 self.shelf()
                     .draw_row(Some(cart), 0.0, self.seat(), 1.0, out);
+                self.draw_cart_name(Self::cart_name_alpha(self.seat()), out);
                 self.draw_top_bar(out);
                 self.dive(cart, self.seat(), out);
             }
