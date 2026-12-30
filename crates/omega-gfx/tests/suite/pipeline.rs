@@ -1018,3 +1018,159 @@ fn a_console_still_is_drawn_whole_through_its_view() {
     c.draw_list(&[Draw::Shot { tex }]);
     assert_at_2x(&c.read_frame(), w, h, &at);
 }
+
+/// A rect every canvas holds, at eight thirds of a panel pixel to a pixel of a GBA frame: the
+/// GBA's screen on 640x480.
+const EIGHT_THIRDS: [f32; 4] = [0.0, 0.0, 640.0, 427.0];
+
+fn under_the_mask(rect: [f32; 4]) -> GameView {
+    GameView {
+        rect,
+        uv: WHOLE,
+        filter: Filter::LcdSharp,
+    }
+}
+
+#[test]
+fn a_picture_at_no_whole_scale_has_the_mask_on_every_panel_pixel() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    let grey = vec![0x80u8; (SRC_W * SRC_H * 4) as usize];
+    c.set_screen_power(1.0);
+    c.set_game_view(under_the_mask(EIGHT_THIRDS));
+    c.begin_frame();
+    c.upload_game(&grey);
+    c.draw_game();
+    let frame = c.read_frame();
+
+    let mask = lcd3x_mask();
+    let mut worst = 0i32;
+    for y in 0..EIGHT_THIRDS[3] as usize {
+        for x in 0..EIGHT_THIRDS[2] as usize {
+            let got = px(&frame, x, y);
+            for (ch, gain) in mask[y % 3][x % 3].iter().enumerate() {
+                let want = (128.0 * gain).round() as i32;
+                worst = worst.max((want - got[ch] as i32).abs());
+            }
+        }
+    }
+    assert!(worst <= 1, "max channel deviation {worst} from the mask");
+}
+
+#[test]
+fn the_mask_at_no_whole_scale_lies_over_the_picture_the_sharp_view_draws() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    let (picture, _) = located(SRC_W as usize, SRC_H as usize);
+    c.set_screen_power(1.0);
+    c.upload_game(&picture);
+    c.set_game_view(sharp(EIGHT_THIRDS));
+    c.begin_frame();
+    c.draw_game();
+    let plain = c.read_frame();
+    c.set_game_view(under_the_mask(EIGHT_THIRDS));
+    c.begin_frame();
+    c.draw_game();
+    let masked = c.read_frame();
+
+    let mask = lcd3x_mask();
+    let mut worst = 0i32;
+    for y in 0..EIGHT_THIRDS[3] as usize {
+        for x in 0..EIGHT_THIRDS[2] as usize {
+            let (was, got) = (px(&plain, x, y), px(&masked, x, y));
+            for (ch, gain) in mask[y % 3][x % 3].iter().enumerate() {
+                let want = (was[ch] as f32 * gain).round() as i32;
+                worst = worst.max((want - got[ch] as i32).abs());
+            }
+        }
+    }
+    assert!(
+        worst <= 1,
+        "max channel deviation {worst} from the sharp picture under the mask"
+    );
+    assert_ne!(plain, masked, "the mask changed nothing");
+}
+
+#[test]
+fn a_look_is_drawn_in_place_of_the_mask_at_no_whole_scale() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    let (picture, _) = located(SRC_W as usize, SRC_H as usize);
+    c.set_screen_power(1.0);
+    c.upload_game(&picture);
+    c.set_game_look(omega_gfx::Look::Grid);
+    c.set_game_view(sharp(EIGHT_THIRDS));
+    c.begin_frame();
+    c.draw_game();
+    let plain = c.read_frame();
+    c.set_game_view(under_the_mask(EIGHT_THIRDS));
+    c.begin_frame();
+    c.draw_game();
+    assert!(
+        c.read_frame() == plain,
+        "the look is not drawn as it is over a sharp view"
+    );
+}
+
+#[test]
+fn the_mask_at_no_whole_scale_starts_at_the_picture_s_own_corner() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    let grey = vec![0x80u8; (SRC_W * SRC_H * 4) as usize];
+    let (left, top, w, h) = (4usize, 2usize, 400usize, 250usize);
+    c.set_screen_power(1.0);
+    c.set_game_view(under_the_mask([
+        left as f32,
+        top as f32,
+        w as f32,
+        h as f32,
+    ]));
+    c.begin_frame();
+    c.upload_game(&grey);
+    c.draw_game();
+    let frame = c.read_frame();
+
+    let mask = lcd3x_mask();
+    let mut worst = 0i32;
+    for y in 0..h {
+        for x in 0..w {
+            let got = px(&frame, left + x, top + y);
+            for (ch, gain) in mask[y % 3][x % 3].iter().enumerate() {
+                let want = (128.0 * gain).round() as i32;
+                worst = worst.max((want - got[ch] as i32).abs());
+            }
+        }
+    }
+    assert!(
+        worst <= 1,
+        "max channel deviation {worst} from a mask that starts where the picture does"
+    );
+}
+
+#[test]
+fn a_picture_at_3x_is_drawn_as_before_after_one_at_no_whole_scale() {
+    let Some((_g, _s, mut c)) = compositor() else {
+        return;
+    };
+    let (picture, _) = located(SRC_W as usize, SRC_H as usize);
+    c.set_screen_power(1.0);
+    c.upload_game(&picture);
+    c.set_game_view(at_3x(WHOLE));
+    c.begin_frame();
+    c.draw_game();
+    let before = c.read_frame();
+    c.set_game_view(under_the_mask(EIGHT_THIRDS));
+    c.begin_frame();
+    c.draw_game();
+    c.set_game_view(at_3x(WHOLE));
+    c.begin_frame();
+    c.draw_game();
+    assert!(
+        c.read_frame() == before,
+        "the sharp view's blend is left on the game's texture"
+    );
+}

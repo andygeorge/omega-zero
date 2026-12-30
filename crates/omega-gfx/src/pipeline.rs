@@ -2,7 +2,7 @@ use crate::canvas::{out_h, out_w};
 use crate::lcd3x::mask_texture_rgba8;
 use crate::power::{screen_brightness, screen_glow, screen_rect_in};
 use crate::quad::Quad;
-use crate::shaders::{GAME_FRAG, GAME_SHARP_FRAG, RECT_VERT};
+use crate::shaders::{GAME_FRAG, GAME_SHARP_FRAG, GAME_SHARP_LCD_FRAG, RECT_VERT};
 use crate::surface::GfxError;
 
 /// The whole-number scale the LCD mask is drawn for, three panel pixels to a game pixel.
@@ -21,6 +21,11 @@ pub enum Filter {
     Lcd3x,
     /// Any other scale, each game pixel kept square with a one pixel blend where two meet.
     Sharp,
+    /// A scale that is not a whole number, through the LCD mask: the game's pixels as `Sharp`
+    /// draws them, under the mask's cells of three panel pixels, which here follow the screen
+    /// and not the game. A stretched Game Boy picture is not drawn this way: it is still
+    /// `Lcd3x`, as it was before there was this filter.
+    LcdSharp,
 }
 
 /// A look laid over the game's picture as it is drawn, whatever its filter: none, the
@@ -117,6 +122,13 @@ struct Sharp {
     u_src: gl::types::GLint,
 }
 
+/// The masked sharp shader's program and uniforms: the sharp view's, and the mask's cells.
+struct MaskedPass {
+    sharp: Sharp,
+    /// How many of the mask's cells lie across and down the view's rect.
+    u_cells: gl::types::GLint,
+}
+
 /// The look shader's program and uniforms: the sharp view's, and the look.
 struct LookPass {
     sharp: Sharp,
@@ -126,6 +138,7 @@ struct LookPass {
 pub struct GamePass {
     lcd: Lcd,
     sharp: Sharp,
+    masked: MaskedPass,
     looks: LookPass,
     look: Look,
     game: gl::types::GLuint,
@@ -145,6 +158,7 @@ impl GamePass {
     pub fn new() -> Result<Self, GfxError> {
         let lcd = crate::shaders::program(RECT_VERT, GAME_FRAG)?;
         let sharp = crate::shaders::program(RECT_VERT, GAME_SHARP_FRAG)?;
+        let masked = crate::shaders::program(RECT_VERT, GAME_SHARP_LCD_FRAG)?;
         let looks = crate::shaders::program(RECT_VERT, crate::shaders::GAME_LOOK_FRAG)?;
         let game = crate::gl::texture(SRC_W, SRC_H, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None);
         let mask = crate::gl::texture(
@@ -163,6 +177,10 @@ impl GamePass {
             gl::UseProgram(sharp);
             gl::Uniform1i(uniform(sharp, "u_game"), 0);
             gl::Uniform2f(uniform(sharp, "u_target"), out_w() as f32, out_h() as f32);
+            gl::UseProgram(masked);
+            gl::Uniform1i(uniform(masked, "u_game"), 0);
+            gl::Uniform1i(uniform(masked, "u_mask"), 1);
+            gl::Uniform2f(uniform(masked, "u_target"), out_w() as f32, out_h() as f32);
             gl::UseProgram(looks);
             gl::Uniform1i(uniform(looks, "u_game"), 0);
             gl::Uniform2f(uniform(looks, "u_target"), out_w() as f32, out_h() as f32);
@@ -184,6 +202,18 @@ impl GamePass {
                 u_uv: uniform(sharp, "u_uv"),
                 u_scale: uniform(sharp, "u_scale"),
                 u_src: uniform(sharp, "u_src"),
+            },
+            masked: MaskedPass {
+                sharp: Sharp {
+                    prog: masked,
+                    u_rect: uniform(masked, "u_rect"),
+                    u_bright: uniform(masked, "u_bright"),
+                    u_glow: uniform(masked, "u_glow"),
+                    u_uv: uniform(masked, "u_uv"),
+                    u_scale: uniform(masked, "u_scale"),
+                    u_src: uniform(masked, "u_src"),
+                },
+                u_cells: uniform(masked, "u_cells"),
             },
             looks: LookPass {
                 sharp: Sharp {
@@ -299,40 +329,57 @@ impl GamePass {
         let (src_w, src_h) = (src.0 as f32, src.1 as f32);
         let (x, y, w, h) = screen_rect_in(self.power, view.rect);
         let uv = view.uv;
+        // A look is drawn in place of the mask, over the sharp view.
         let sampled = if self.look == Look::Off {
             view.filter
         } else {
             Filter::Sharp
         };
-        let sharp = if self.look == Look::Off {
-            &self.sharp
-        } else {
-            unsafe {
-                gl::UseProgram(self.looks.sharp.prog);
-                gl::Uniform1f(self.looks.u_mode, self.look.mode());
+        let cells = (view.rect[2] / SCALE as f32, view.rect[3] / SCALE as f32);
+        let sharp = match sampled {
+            Filter::Lcd3x => None,
+            Filter::LcdSharp => {
+                // SAFETY: the program and its uniform were made in `new` on the context that
+                // is current for every draw.
+                unsafe {
+                    gl::UseProgram(self.masked.sharp.prog);
+                    gl::Uniform2f(self.masked.u_cells, cells.0, cells.1);
+                }
+                Some(&self.masked.sharp)
             }
-            &self.looks.sharp
+            Filter::Sharp if self.look == Look::Off => {
+                // SAFETY: as above, the program is this pass's own.
+                unsafe { gl::UseProgram(self.sharp.prog) };
+                Some(&self.sharp)
+            }
+            Filter::Sharp => {
+                unsafe {
+                    gl::UseProgram(self.looks.sharp.prog);
+                    gl::Uniform1f(self.looks.u_mode, self.look.mode());
+                }
+                Some(&self.looks.sharp)
+            }
         };
-        match sampled {
-            Filter::Lcd3x => unsafe {
-                gl::UseProgram(self.lcd.prog);
-                gl::Uniform4f(self.lcd.u_rect, x, y, w, h);
-                gl::Uniform4f(self.lcd.u_uv, uv[0], uv[1], uv[2], uv[3]);
-                gl::Uniform2f(
-                    self.lcd.u_src,
-                    view.rect[2] / SCALE as f32,
-                    view.rect[3] / SCALE as f32,
-                );
-                gl::Uniform1f(self.lcd.u_bright, screen_brightness(self.power));
-                gl::Uniform1f(self.lcd.u_glow, screen_glow(self.power));
-                gl::ActiveTexture(gl::TEXTURE0);
-                gl::BindTexture(gl::TEXTURE_2D, tex);
+        if sampled != Filter::Sharp {
+            // SAFETY: the mask is this pass's own texture. Unit 0 is made the active one again,
+            // as the rest of the compositor takes it to be.
+            unsafe {
                 gl::ActiveTexture(gl::TEXTURE1);
                 gl::BindTexture(gl::TEXTURE_2D, self.mask);
                 gl::ActiveTexture(gl::TEXTURE0);
+            }
+        }
+        match sharp {
+            None => unsafe {
+                gl::UseProgram(self.lcd.prog);
+                gl::Uniform4f(self.lcd.u_rect, x, y, w, h);
+                gl::Uniform4f(self.lcd.u_uv, uv[0], uv[1], uv[2], uv[3]);
+                gl::Uniform2f(self.lcd.u_src, cells.0, cells.1);
+                gl::Uniform1f(self.lcd.u_bright, screen_brightness(self.power));
+                gl::Uniform1f(self.lcd.u_glow, screen_glow(self.power));
+                gl::BindTexture(gl::TEXTURE_2D, tex);
             },
-            Filter::Sharp => unsafe {
-                gl::UseProgram(sharp.prog);
+            Some(sharp) => unsafe {
                 gl::Uniform4f(sharp.u_rect, x, y, w, h);
                 gl::Uniform4f(sharp.u_uv, uv[0], uv[1], uv[2], uv[3]);
                 gl::Uniform2f(sharp.u_src, src_w, src_h);
@@ -343,13 +390,12 @@ impl GamePass {
                 );
                 gl::Uniform1f(sharp.u_bright, screen_brightness(self.power));
                 gl::Uniform1f(sharp.u_glow, screen_glow(self.power));
-                gl::ActiveTexture(gl::TEXTURE0);
                 gl::BindTexture(gl::TEXTURE_2D, tex);
                 filter(gl::LINEAR);
             },
         }
         quad.draw();
-        if sampled == Filter::Sharp {
+        if sharp.is_some() {
             unsafe { filter(gl::NEAREST) };
         }
     }
@@ -369,6 +415,7 @@ impl Drop for GamePass {
             gl::DeleteTextures(1, &self.mask);
             gl::DeleteProgram(self.lcd.prog);
             gl::DeleteProgram(self.sharp.prog);
+            gl::DeleteProgram(self.masked.sharp.prog);
             gl::DeleteProgram(self.looks.sharp.prog);
         }
     }

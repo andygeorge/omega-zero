@@ -4,6 +4,7 @@
 
 - The shelf shows the name of the cart it is on, under the carts. Box art and some label scans do not say which game a cart is, and two hacks of one game can have the same art. The name is the one a plain label prints: the file's name without its tags, such as `(USA)`; where two carts of a shelf would then read the same, each shows its whole name, tags and all. A name too long for the screen is cut with `…`, and keeps its tags where it shows them. The name fades as the cart goes into the handheld, and while the core picker is open.
 - A cart ScreenScraper has no label scan for, or does not know, takes its game's box art from your RomM server as its label, where the console is paired with one and the game is in its library. Fetch Labels asks RomM by itself, after ScreenScraper, and counts such a cart with its new labels. Box art is not the shape of a label, so it is cut to fit, from its middle. A label of your own is never replaced, and a PlayStation game is not asked about: RomM's art is of the game, not of each disc.
+- A Game Boy, Game Boy Color or GBA game keeps the LCD mask at every picture size, on every screen. Until now a Game Boy game at its own 10:9 shape, the size between 3x and stretched, and a GBA game on a 640x480 screen were drawn sharp with no mask, though Screen Filter said LCD. At those sizes the game's pixels are drawn as sharp as before, with the mask laid over them, so the picture is a little darker there, as it is at 3x. SHARP still takes the mask off, and a look from SELECT+X is still drawn in its place.
 
 ## omega-zero 1.3.0
 

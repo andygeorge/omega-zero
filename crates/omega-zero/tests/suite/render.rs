@@ -30,7 +30,7 @@ fn px(frame: &[u8], x: usize, y: usize) -> [u8; 3] {
 
 /// How far `frame` strays from `src` shown through `view`: at each sampled game pixel, every
 /// panel pixel of its 3x3 LCD cell, or the panel pixel at its centre for a sharp view, which
-/// must carry its colour untouched.
+/// must carry its colour untouched or, under the mask, its colour times the mask's cell there.
 fn deviation(frame: &[u8], src: &[u8], view: GameView, samples: &[(usize, usize)]) -> i32 {
     let [rx, ry, rw, rh] = view.rect;
     let (sx_px, sy_px) = (rw / SRC_W as f32, rh / SRC_H as f32);
@@ -58,12 +58,17 @@ fn deviation(frame: &[u8], src: &[u8], view: GameView, samples: &[(usize, usize)
                     }
                 }
             }
-            Filter::Sharp => {
+            Filter::Sharp | Filter::LcdSharp => {
                 let x = rx + (sx as f32 + 0.5) * sx_px;
                 let y = ry + (sy as f32 + 0.5) * sy_px;
+                let gain = match view.filter {
+                    Filter::LcdSharp => lcd3x_mask()[(y - ry) as usize % 3][(x - rx) as usize % 3],
+                    _ => [1.0; 3],
+                };
                 if let Some(got) = on_canvas(x, y) {
                     for ch in 0..3 {
-                        worst = worst.max((want_rgb[ch] as i32 - got[ch] as i32).abs());
+                        let want = (want_rgb[ch] as f32 * gain[ch]).round() as i32;
+                        worst = worst.max((want - got[ch] as i32).abs());
                     }
                 }
             }
