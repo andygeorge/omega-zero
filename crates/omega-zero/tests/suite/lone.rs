@@ -1,4 +1,4 @@
-//! The lone panels, CONTROLS, THEME, DATE & TIME, LABELS, POWER and the screens after its
+//! The lone panels, CONTROLS, THEME, PAD, DATE & TIME, LABELS, POWER and the screens after its
 //! choice, RESTART and POWER OFF, against flow.html: each panel's face is held to a screenshot
 //! of flow.html in Chrome (lone/ref/, made by lone/make-refs.sh from assets/ui/flow.html), pixel
 //! for pixel, in Night and in Amber. The screenshots are the whole 640x480 screen; a panel is in
@@ -28,6 +28,7 @@ use omega_zero::screens::controls::{
 };
 use omega_zero::screens::labels::{labels_face, labels_hints, NOTE_LINES};
 use omega_zero::screens::lone::{fitted, Lone, NOTE_X};
+use omega_zero::screens::pad::pad_face;
 use omega_zero::screens::power::{going_face, going_words, power_menu_face, NOTE_ALONE};
 
 /// The time flow.html's Date & Time shows: 2026-10-10 16:00 UTC.
@@ -152,6 +153,40 @@ fn background_is_flows() {
         assert_eq!((face.w, face.h), (200, 75), "{name}");
         matches_flow(&face, &format!("background-{name}"), face.h, 0..face.h);
     }
+}
+
+fn pad_view(has_sticks: bool) -> omega_zero::list_view::ListView {
+    omega_zero::pad_screen::PadScreen::default().view(true, omega_store::Sticks::Left, has_sticks)
+}
+
+#[test]
+fn pad_is_flows() {
+    for (colour, name) in colours() {
+        let face = pad_face(&pad_view(true), palette(colour));
+        assert_eq!((face.w, face.h), (200, 49), "{name}");
+        matches_flow(&face, &format!("pad-{name}"), face.h, 0..face.h);
+    }
+}
+
+/// STICKS stays on the panel of a handheld with no sticks, faint, so the panel is as tall on
+/// every handheld: two rows under the title PAD.
+#[test]
+fn the_pad_panel_keeps_its_two_rows() {
+    let view = pad_view(false);
+    assert_eq!(view.rows.len(), 2);
+    assert!(!view.rows[0].dim, "the motor's row is faint");
+    assert!(view.rows[1].dim, "STICKS is not faint with no sticks");
+    assert_eq!(pad_face(&view, palette(0)).h, panel_height(2 * 13));
+    assert_eq!(
+        pad_face(&view, palette(0)).h,
+        pad_face(&pad_view(true), palette(0)).h
+    );
+    assert_ne!(
+        pad_face(&view, palette(0)).rgba,
+        pad_face(&pad_view(true), palette(0)).rgba,
+        "a faint row is drawn as a live one"
+    );
+    assert_eq!(omega_zero::screens::pad::TITLE, "PAD");
 }
 
 #[test]
@@ -486,11 +521,12 @@ fn the_lone_panels_stand_on_the_backdrop_and_slide_with_their_screens() {
         w: 200,
         h: 62,
     };
-    let opened: [(Option<SettingsRow>, usize); 4] = [
+    let opened: [(Option<SettingsRow>, usize); 5] = [
         (None, 801),
         (Some(SettingsRow::Background), 802),
         (Some(SettingsRow::DateTime), 803),
         (Some(SettingsRow::Labels), 804),
+        (Some(SettingsRow::Pad), 805),
     ];
     for (row, n) in opened {
         let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
@@ -506,6 +542,7 @@ fn the_lone_panels_stand_on_the_backdrop_and_slide_with_their_screens() {
         a.set_background_panel(panel(802));
         a.set_clock_panel(panel(803));
         a.set_labels_panel(panel(804));
+        a.set_pad_panel(panel(805));
         match row {
             None => a.apply(Action::SelectTap),
             Some(row) => {

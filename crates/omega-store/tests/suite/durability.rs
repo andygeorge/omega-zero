@@ -3,7 +3,7 @@ use crate::common;
 use common::tmp_root;
 use omega_store::{
     atomic_write, read_app_state, write_app_state, AppState, BackdropStyle, Font, Platform,
-    ScreenFilter, BACKDROP_COLOURS, FF_SPEEDS, FF_SPEED_DEFAULT,
+    ScreenFilter, Sticks, BACKDROP_COLOURS, FF_SPEEDS, FF_SPEED_DEFAULT,
 };
 use tempfile::tempdir;
 
@@ -199,6 +199,7 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
             clock_set: true,
             utc_offset_min: -300,
             rumble: true,
+            sticks: Sticks::Left,
             play_light: false,
             ff_speed: FF_SPEED_DEFAULT,
             ff_sound: false,
@@ -628,4 +629,75 @@ fn the_power_light_in_play_is_off_until_it_is_asked_for_and_then_kept() {
     assert_eq!(read_app_state(d.path()), s);
     let text = std::fs::read_to_string(d.path().join("Config/omega-zero.state")).unwrap();
     assert!(text.lines().any(|l| l == "play_light=1"), "{text}");
+}
+
+#[test]
+fn a_first_boot_reads_the_left_stick() {
+    assert_eq!(AppState::default().sticks, Sticks::Left);
+    assert_eq!(Sticks::default(), Sticks::Left);
+}
+
+#[test]
+fn every_choice_of_sticks_round_trips_as_its_own_word() {
+    assert_eq!(
+        Sticks::ALL.map(Sticks::key),
+        ["left", "right", "both", "off"]
+    );
+    for sticks in Sticks::ALL {
+        let d = tmp_root();
+        let s = AppState {
+            clock_set: true,
+            sticks,
+            ..AppState::default()
+        };
+        write_app_state(d.path(), &s).unwrap();
+        assert_eq!(read_app_state(d.path()), s, "{sticks:?} did not come back");
+        let text = std::fs::read_to_string(d.path().join("Config/omega-zero.state")).unwrap();
+        let want = format!("sticks={}", sticks.key());
+        assert!(text.lines().any(|l| l == want), "no {want} in {text:?}");
+    }
+}
+
+#[test]
+fn a_card_from_before_the_sticks_or_with_a_word_that_is_none_reads_the_left_one() {
+    let d = tmp_root();
+    let known = "cart=Emerald\nbrightness=3\nblue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
+    for extra in [
+        "",
+        "sticks=\n",
+        "sticks=Left\n",
+        "sticks=1\n",
+        "sticks=on\n",
+        "sticks=up\n",
+    ] {
+        std::fs::write(
+            d.path().join("Config/omega-zero.state"),
+            format!("{known}{extra}"),
+        )
+        .unwrap();
+        let s = read_app_state(d.path());
+        assert_eq!(s.sticks, Sticks::Left, "accepted {extra:?}");
+        assert_eq!(
+            s.cart.as_deref(),
+            Some("Emerald"),
+            "{extra:?} lost the file"
+        );
+    }
+}
+
+#[test]
+fn the_choice_of_sticks_says_which_are_read_and_goes_through_a_byte() {
+    let read = Sticks::ALL.map(|s| (s.left(), s.right()));
+    assert_eq!(
+        read,
+        [(true, false), (false, true), (true, true), (false, false)]
+    );
+    assert_eq!(
+        Sticks::ALL.map(Sticks::label),
+        ["Left", "Right", "Both", "Off"]
+    );
+    for sticks in Sticks::ALL {
+        assert_eq!(Sticks::from_index(sticks.index()), sticks);
+    }
+    assert_eq!(Sticks::from_index(200), Sticks::Left);
 }

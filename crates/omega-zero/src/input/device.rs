@@ -5,9 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use omega_input::{Btn, InputSource, Millis, RawEvent};
+use omega_store::Sticks;
 
 use super::evdev::{
-    decode, device_name, pick_devices, to_raw, Ev, Hat, EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
+    decode, device_name, has_sticks, pick_devices, sticks_cell, to_raw, Dpad, Ev, SticksCell,
+    EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
 };
 use super::trace;
 
@@ -19,23 +21,39 @@ const LID_POLL_MS: Millis = 150;
 
 pub struct DeviceInput {
     pending: Arc<Mutex<Vec<RawEvent>>>,
+    sticks: SticksCell,
+    has_sticks: bool,
     hall: Option<PathBuf>,
     lid_shut: Option<bool>,
     next_lid_poll: Millis,
 }
 
 impl DeviceInput {
-    pub fn open(root: &Path) -> Self {
-        DeviceInput::open_in(Path::new(DEV), Path::new(SYS), root, trace::enabled())
+    /// The handheld's pads, with `sticks` standing in for the d-pad from the first event read:
+    /// the choice the card has, so a stick that is off presses nothing while the app starts.
+    pub fn open(root: &Path, sticks: Sticks) -> Self {
+        DeviceInput::open_with(
+            Path::new(DEV),
+            Path::new(SYS),
+            root,
+            trace::enabled(),
+            sticks,
+        )
     }
 
     pub fn open_in(dev: &Path, sys: &Path, root: &Path, trace: bool) -> Self {
-        let trace = trace.then(|| Trace::start(root, dev, sys)).flatten();
-        DeviceInput::open_traced(dev, sys, trace)
+        DeviceInput::open_with(dev, sys, root, trace, Sticks::default())
     }
 
-    fn open_traced(dev: &Path, sys: &Path, trace: Option<Arc<Trace>>) -> Self {
+    pub fn open_with(dev: &Path, sys: &Path, root: &Path, trace: bool, sticks: Sticks) -> Self {
+        let trace = trace.then(|| Trace::start(root, dev, sys)).flatten();
+        DeviceInput::open_traced(dev, sys, trace, sticks)
+    }
+
+    fn open_traced(dev: &Path, sys: &Path, trace: Option<Arc<Trace>>, sticks: Sticks) -> Self {
         let pending: Arc<Mutex<Vec<RawEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let sticks = sticks_cell(sticks);
+        let mut any_sticks = false;
         for node in pick_devices(dev, sys) {
             eprintln!(
                 "omega-zero: input {} ({})",
@@ -43,22 +61,43 @@ impl DeviceInput {
                 device_name(sys, &node)
             );
             quicken_poll(sys, &node);
+            let stick = has_sticks(sys, &node).then(|| sticks.clone());
+            if stick.is_some() {
+                any_sticks = true;
+                eprintln!("omega-zero: input {}: has sticks", node.display());
+            }
             let queue = pending.clone();
             let name = node.display().to_string();
             let trace = trace.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("omega-input-{name}"))
-                .spawn(move || read_node(&node, &queue, trace.as_deref()));
+                .spawn(move || read_node(&node, stick, &queue, trace.as_deref()));
             if let Err(e) = spawned {
                 eprintln!("omega-zero: input {name}: {e}");
             }
         }
         DeviceInput {
             pending,
+            sticks,
+            has_sticks: any_sticks,
             hall: find_hall(Path::new(PSY)),
             lid_shut: None,
             next_lid_poll: 0,
         }
+    }
+}
+
+impl DeviceInput {
+    /// Whether a pad that was opened has thumbsticks.
+    pub fn has_sticks(&self) -> bool {
+        self.has_sticks
+    }
+
+    /// Which sticks stand in for the d-pad from now on. A stick held as this changes presses or
+    /// lets go with the pad's next move.
+    pub fn set_sticks(&self, sticks: Sticks) {
+        self.sticks
+            .store(sticks.index(), std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -86,12 +125,17 @@ fn quicken_poll(sys: &Path, node: &Path) {
     }
 }
 
-fn read_node(node: &Path, queue: &Mutex<Vec<RawEvent>>, trace: Option<&Trace>) {
+fn read_node(
+    node: &Path,
+    sticks: Option<SticksCell>,
+    queue: &Mutex<Vec<RawEvent>>,
+    trace: Option<&Trace>,
+) {
     let label = node
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| node.display().to_string());
-    let mut hat = Hat::default();
+    let mut dpad = sticks.map_or_else(Dpad::default, Dpad::with_sticks);
     let mut file = match File::open(node) {
         Ok(f) => f,
         Err(e) => {
@@ -115,12 +159,19 @@ fn read_node(node: &Path, queue: &Mutex<Vec<RawEvent>>, trace: Option<&Trace>) {
             if let Some(trace) = trace {
                 trace.event(&label, ev);
             }
-            if (ev.kind == EV_KEY && ev.value == 1) || (ev.kind == EV_ABS && ev.value != 0) {
-                crate::latency::read();
-            }
-            match ev.kind {
-                EV_ABS => events.extend(hat.feed(ev)),
-                _ => events.extend(to_raw(ev)),
+            if ev.kind == EV_ABS {
+                // A stick sends a value for each small move, so only one that presses a
+                // direction counts as a press for the latency probe.
+                let moved = dpad.feed(ev);
+                if moved.iter().any(|e| matches!(e, RawEvent::Down(_))) {
+                    crate::latency::read();
+                }
+                events.extend(moved);
+            } else {
+                if ev.kind == EV_KEY && ev.value == 1 {
+                    crate::latency::read();
+                }
+                events.extend(to_raw(ev));
             }
         }
         if events.is_empty() {

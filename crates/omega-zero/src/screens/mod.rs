@@ -14,6 +14,7 @@ pub mod keyboard;
 pub mod labels;
 pub mod lone;
 pub mod network;
+pub mod pad;
 pub mod power;
 pub mod romm;
 pub mod settings;

@@ -17,6 +17,7 @@ mod scan;
 mod screen_filter;
 pub mod snes;
 mod stamp;
+mod sticks;
 mod theme;
 
 pub use app_state::{
@@ -40,4 +41,5 @@ pub use screen_filter::ScreenFilter;
 pub use stamp::{
     civil_from_days, days_from_civil, days_in_month, format_stamp, parse_stamp, stamp_now,
 };
+pub use sticks::Sticks;
 pub use theme::{Theme, THEME_FILE};

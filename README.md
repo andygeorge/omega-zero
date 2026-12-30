@@ -24,6 +24,7 @@ What's been added in this fork (see [changelog](CHANGELOG.md) for more detail):
 - boot scripting and SSH key support: `Config/boot.sh`, a boot script of your own, and `Config/authorized_keys`, which also works where BaseOS keeps `/` read-only.
 - power light turned off during gaming
 - confirmed support for RG34XX SP and the RG34XX
+- a thumbstick as a d-pad, on the handhelds that have sticks: Settings > Pad > Sticks picks LEFT, RIGHT, BOTH or OFF (tried on the RG34XX SP)
 
 <img src="site/media/readme/supported-devices.png" width="760" alt="">
 

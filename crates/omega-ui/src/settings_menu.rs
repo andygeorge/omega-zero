@@ -21,7 +21,8 @@ use crate::plate::UndoFace;
 /// The two groups the settings are listed in, one panel each.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum SettingsGroup {
-    /// How the games play: the settings left and right change in place, and the cart labels.
+    /// How the games play: the settings left and right change in place, the pad and the cart
+    /// labels.
     Configs,
     /// The handheld itself: its clock, its network, its Bluetooth, its background and what it
     /// is.
@@ -60,7 +61,8 @@ pub enum SettingsRow {
     /// How the game's picture is drawn: LCD, with the mask and screen looks, or SHARP, with
     /// neither.
     ScreenFilter,
-    Rumble,
+    /// The handheld's pad: its motor, and the thumbsticks that stand in for the d-pad.
+    Pad,
     Labels,
     DateTime,
     Network,
@@ -77,7 +79,7 @@ impl SettingsRow {
         SettingsRow::FastForwardSound,
         SettingsRow::ColourCorrection,
         SettingsRow::ScreenFilter,
-        SettingsRow::Rumble,
+        SettingsRow::Pad,
         SettingsRow::Labels,
         SettingsRow::DateTime,
         SettingsRow::Network,
@@ -96,7 +98,7 @@ impl SettingsRow {
             SettingsRow::FastForwardSound => "Fast Forward Sound",
             SettingsRow::ColourCorrection => "Colour Correction",
             SettingsRow::ScreenFilter => "Screen Filter",
-            SettingsRow::Rumble => "Rumble",
+            SettingsRow::Pad => "Pad",
             SettingsRow::Labels => "Labels",
             SettingsRow::DateTime => "Date & Time",
             SettingsRow::Network => "Network",
@@ -112,7 +114,7 @@ impl SettingsRow {
             | SettingsRow::FastForwardSound
             | SettingsRow::ColourCorrection
             | SettingsRow::ScreenFilter
-            | SettingsRow::Rumble
+            | SettingsRow::Pad
             | SettingsRow::Labels => SettingsGroup::Configs,
             SettingsRow::DateTime
             | SettingsRow::Network
@@ -127,7 +129,8 @@ impl SettingsRow {
     pub fn opens(self) -> bool {
         matches!(
             self,
-            SettingsRow::Labels
+            SettingsRow::Pad
+                | SettingsRow::Labels
                 | SettingsRow::DateTime
                 | SettingsRow::Network
                 | SettingsRow::Bluetooth
@@ -145,7 +148,6 @@ impl SettingsRow {
                 | SettingsRow::FastForwardSound
                 | SettingsRow::ColourCorrection
                 | SettingsRow::ScreenFilter
-                | SettingsRow::Rumble
         )
     }
 

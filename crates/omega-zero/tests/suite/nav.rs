@@ -360,6 +360,7 @@ fn every_move_between_screens_slides_the_way_it_goes() {
             SettingsRow::Background,
             Phase::Background(Default::default()),
         ),
+        (SettingsRow::Pad, Phase::Pad(Default::default())),
         (SettingsRow::About, Phase::About),
     ] {
         walk_to(&mut a, row);

@@ -7,7 +7,7 @@ use omega_power::{Battery, Charge, LedState, LidPolicy, Power};
 use omega_retro::LinkChannel;
 use omega_store::{
     format_stamp, read_app_state, scan, write_app_state, AppState, BackdropStyle, Cart, Core,
-    Platform, ScreenFilter, StateEntry, StateRing, Theme, BLUE_LIGHT_MAX, BRIGHTNESS_MAX,
+    Platform, ScreenFilter, StateEntry, StateRing, Sticks, Theme, BLUE_LIGHT_MAX, BRIGHTNESS_MAX,
     VOLUME_MAX,
 };
 use omega_ui::kit::action::Font;
@@ -37,6 +37,7 @@ use crate::link_screen::{LinkBar, LinkSprites};
 use crate::link_start::{link_port, LinkFail, LinkProgress, LinkStarter, LinkStep};
 use crate::nav::{even, offsets, Dir, End, Offsets, Slide, SLIDE_MS};
 use crate::opening::Opening;
+use crate::pad_screen::PadScreen;
 use crate::persist::{self, Snapshot};
 use crate::romm::{pull, romm_jobs, Game, RommConf, RommJobs, Saves};
 use crate::romm_screen::{Page, RommScreen};
@@ -265,6 +266,8 @@ pub enum Phase {
     /// The save sync with RomM, opened with X in Settings.
     Romm(RommScreen),
     Background(BackgroundScreen),
+    /// The motor and the thumbsticks, opened from Settings.
+    Pad(PadScreen),
     Doze {
         cart: Option<String>,
     },
@@ -411,6 +414,10 @@ pub struct App {
     /// Carts whose labels arrived and whose faces are still drawn without them.
     pub(crate) stale_faces: Vec<(Platform, String)>,
     pub(crate) background_panel: Option<Lone>,
+    pub(crate) pad_panel: Option<Lone>,
+    /// The handheld's pad has thumbsticks. It is taken to have them until the main loop says
+    /// what the pad that was opened has.
+    pub(crate) has_sticks: bool,
     /// The pattern the shelf is drawn over, the width of its picture, and what it was drawn
     /// as, so a stale one is not shown while the new one is made.
     pub(crate) backdrop_face: Option<(TexId, u32, BackdropStyle, u8)>,
@@ -471,6 +478,8 @@ impl App {
             new_carts: Vec::new(),
             stale_faces: Vec::new(),
             background_panel: None,
+            pad_panel: None,
+            has_sticks: true,
             backdrop_face: None,
             slide: None,
             theme: None,
@@ -1139,6 +1148,17 @@ impl App {
         self.state.rumble
     }
 
+    /// Which thumbsticks stand in for the d-pad, as Settings' Pad screen has it.
+    pub fn sticks(&self) -> Sticks {
+        self.state.sticks
+    }
+
+    /// Whether the handheld's pad has thumbsticks, which the main loop says once the pad is
+    /// open. Without them the Pad screen's STICKS row is faint and the cursor passes it.
+    pub fn set_has_sticks(&mut self, has: bool) {
+        self.has_sticks = has;
+    }
+
     pub fn ff_speed(&self) -> u8 {
         self.state.ff_speed
     }
@@ -1405,6 +1425,7 @@ impl App {
             Phase::Labels(_) => self.labels_input(action),
             Phase::Romm(_) => self.romm_input(action),
             Phase::Background(_) => self.background_input(action),
+            Phase::Pad(_) => self.pad_input(action),
             _ => {}
         }
     }
@@ -2355,6 +2376,7 @@ impl App {
             Phase::Controls => self.draw_controls(out),
             Phase::Delete(_) => self.draw_delete(out),
             Phase::Background(_) => self.draw_background_screen(out),
+            Phase::Pad(_) => self.draw_pad_screen(out),
             Phase::Labels(_) if typing_of(phase).is_none() => self.draw_labels(out),
             // the modal and its panels stand over the backdrop, with nothing between
             Phase::Network(screen) if screen.typing.is_none() => self.draw_network(out),

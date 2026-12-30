@@ -717,6 +717,7 @@ window.FlowScreens = (() => {
       labels: new Menu(page('labels')),
       datetime: new Picker(page('datetime')),
       background: new Menu(page('background')),
+      pad: new Menu(page('pad')),
       about: new Still(page('about')),
       power: new Menu(page('power')),
       restarting: new Going(page('restarting')),
@@ -778,7 +779,7 @@ window.FlowScreens = (() => {
   const PARENT = {
     settings: 'shelf', controls: 'shelf',
     network: 'settings', bluetooth: 'settings', labels: 'settings', datetime: 'settings',
-    background: 'settings', about: 'settings',
+    background: 'settings', pad: 'settings', about: 'settings',
     wifi: 'network', time: 'network', ssh: 'network', keyboard: 'network',
     power: 'shelf', restarting: 'power', poweroff: 'power',
   };

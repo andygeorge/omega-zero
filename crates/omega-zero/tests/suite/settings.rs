@@ -141,7 +141,7 @@ fn up_and_down_move_the_bar_and_wrap_at_the_ends() {
         SettingsRow::FastForwardSound,
         SettingsRow::ColourCorrection,
         SettingsRow::ScreenFilter,
-        SettingsRow::Rumble,
+        SettingsRow::Pad,
         SettingsRow::Labels,
         SettingsRow::DateTime,
         SettingsRow::Network,
@@ -181,30 +181,33 @@ fn fast_forward_steps_through_its_speeds_and_saves_each_one() {
 }
 
 #[test]
-fn rumble_and_fast_forward_sound_flip_on_either_arrow_and_save() {
+fn fast_forward_sound_flips_on_either_arrow_and_saves() {
     let (d, mut a, _) = on_carousel();
-    let card = |d: &TempDir| {
-        let s = read_app_state(d.path());
-        (s.ff_sound, s.rumble)
-    };
+    let card = |d: &TempDir| read_app_state(d.path()).ff_sound;
     open_at(&mut a, SettingsRow::FastForwardSound);
     press(&mut a, Btn::Left);
-    assert_eq!(card(&d), (true, true));
+    assert!(card(&d));
     assert_eq!(
         a.settings_value(SettingsRow::FastForwardSound),
         Some(QuickValue::On)
     );
     press(&mut a, Btn::Right);
-    assert_eq!(card(&d), (false, true));
-    press(&mut a, Btn::Down);
-    press(&mut a, Btn::Down);
-    press(&mut a, Btn::Down);
-    press(&mut a, Btn::Right);
-    assert_eq!(card(&d), (false, false));
-    assert!(!a.rumble_enabled());
-    assert_eq!(a.settings_value(SettingsRow::Rumble), Some(QuickValue::Off));
+    assert!(!card(&d));
+}
+
+#[test]
+fn the_pad_row_opens_a_screen_and_left_and_right_change_nothing_on_it() {
+    let (d, mut a, _) = on_carousel();
+    let before = read_app_state(d.path());
+    open_at(&mut a, SettingsRow::Pad);
+    assert_eq!(a.settings_value(SettingsRow::Pad), None);
+    assert_eq!(a.settings_text(SettingsRow::Pad), None);
     press(&mut a, Btn::Left);
-    assert_eq!(card(&d), (false, true));
+    press(&mut a, Btn::Right);
+    assert_eq!(a.settings_row(), Some(SettingsRow::Pad));
+    assert_eq!(read_app_state(d.path()), before);
+    press(&mut a, Btn::A);
+    assert!(matches!(a.phase(), Phase::Pad(_)), "{:?}", a.phase());
 }
 
 #[test]
@@ -573,7 +576,6 @@ fn the_rows_say_what_is_set_in_flows_capitals() {
         ff_speed: 4,
         ff_sound: true,
         colour_correction: false,
-        rumble: true,
         ..AppState::default()
     });
     open_at(&mut a, SettingsRow::FastForward);
@@ -587,7 +589,7 @@ fn the_rows_say_what_is_set_in_flows_capitals() {
             text("ON"),
             text("OFF"),
             text("LCD"),
-            text("ON"),
+            None,
             None,
             clock_text,
             text("OFF"),

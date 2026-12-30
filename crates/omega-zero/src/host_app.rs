@@ -22,9 +22,12 @@ struct HostApp {
 
 impl HostApp {
     fn new() -> Self {
+        let mut frontend = Frontend::boot(Box::new(SimPlatform::new()));
+        // A desktop's pad is read as buttons alone, so no stick stands in for the d-pad here.
+        frontend.app_mut().set_has_sticks(false);
         HostApp {
             gfx: None,
-            frontend: Frontend::boot(Box::new(SimPlatform::new())),
+            frontend,
             input: HostInput::new(),
         }
     }
