@@ -196,6 +196,36 @@ void main() {
 }
 "#;
 
+/// The sharp view under the LCD mask, for a scale the mask's own shader has no cell for. The game's
+/// pixels are drawn as the sharp view draws them, and the mask lies over the picture once it is
+/// scaled: `u_cells` cells across and down the rect, three panel pixels each, as at 3x. The mask
+/// follows the screen's pixels and not the game's, so its stripes stay even at every scale.
+pub const GAME_SHARP_LCD_FRAG: &str = r#"
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D u_game;
+uniform sampler2D u_mask;
+uniform vec2 u_src;
+uniform vec4 u_uv;
+uniform vec2 u_scale;
+uniform vec2 u_cells;
+uniform float u_bright;
+uniform float u_glow;
+varying vec2 v_uv;
+void main() {
+    vec2 texel = (u_uv.xy + v_uv * u_uv.zw) * u_src;
+    vec2 from_centre = fract(texel) - 0.5;
+    vec2 region = 0.5 - 0.5 / u_scale;
+    vec2 f = (from_centre - clamp(from_centre, -region, region)) * u_scale + 0.5;
+    vec3 rgb = texture2D(u_game, (floor(texel) + f) / u_src).rgb;
+    rgb *= texture2D(u_mask, v_uv * u_cells).rgb;
+    FRAG_COLOR = vec4(mix(rgb * u_bright, vec3(1.0), u_glow), 1.0);
+}
+"#;
+
 /// The sharp view with a screen look over it, chosen by `u_mode`: 1 an LCD's subpixel stripes,
 /// 2 its pixel grid, 3 the GBA's round dots, 4 a television's scanlines and 5 a CRT's scanlines
 /// through an aperture grille. The LCD looks follow the game's pixels, which they are drawn

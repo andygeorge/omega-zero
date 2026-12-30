@@ -36,8 +36,8 @@ pub struct AppState {
     pub ff_speed: u8,
     pub ff_sound: bool,
     pub colour_correction: bool,
-    /// How the game's picture is drawn: LCD, with the mask where it fits and screen looks, or
-    /// SHARP, with neither.
+    /// How the game's picture is drawn: LCD, with the mask over a handheld's game and screen
+    /// looks, or SHARP, with neither.
     pub screen_filter: ScreenFilter,
     /// Home Wi-Fi is switched on.
     pub wifi: bool,

@@ -13,8 +13,8 @@ fn area(r: [f32; 4], c: Canvas) -> f32 {
 
 const GB_WINDOW: [f32; 4] = [40.0 / 240.0, 8.0 / 160.0, 160.0 / 240.0, 144.0 / 160.0];
 
-/// Whether `mode` draws `platform`'s picture in its own 10:9 shape, through the sharp filter
-/// with some of the frame's border beside it.
+/// Whether `mode` draws `platform`'s picture in its own 10:9 shape, sharp under the mask, with
+/// some of the frame's border beside it.
 fn keeps_its_shape(platform: Platform, mode: VideoMode) -> bool {
     matches!(platform, Platform::Gb | Platform::Gbc) && mode == VideoMode::Aspect
 }
@@ -44,6 +44,37 @@ fn on_720x480_every_view_is_the_whole_canvas() {
 }
 
 #[test]
+fn a_handheld_s_game_and_its_still_are_under_the_mask_at_every_size_on_every_canvas() {
+    for c in Canvas::ALL {
+        for platform in PLATFORMS {
+            for mode in MODES {
+                let s = screen_on(c, platform, mode);
+                for (what, view) in [("picture", s.view), ("still", s.still)] {
+                    assert_ne!(
+                        view.filter,
+                        Filter::Sharp,
+                        "{}x{} {platform:?} {mode:?}: the {what} has no mask",
+                        c.w,
+                        c.h
+                    );
+                    let [_, _, w, h] = view.rect;
+                    let scale = (w / (view.uv[2] * 240.0), h / (view.uv[3] * 160.0));
+                    if scale == (3.0, 3.0) {
+                        assert_eq!(
+                            view.filter,
+                            Filter::Lcd3x,
+                            "{}x{} {platform:?} {mode:?}: the {what} at 3x is not in the cells",
+                            c.w,
+                            c.h
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn on_640x480_a_gba_game_fills_the_width_from_the_top_over_a_bezel() {
     for mode in MODES {
         let s = screen_on(Canvas::FOUR_THREE, Platform::Gba, mode);
@@ -51,8 +82,8 @@ fn on_640x480_a_gba_game_fills_the_width_from_the_top_over_a_bezel() {
         assert_eq!(s.view.uv, WHOLE_TEXTURE);
         assert_eq!(
             s.view.filter,
-            Filter::Sharp,
-            "8/3 is no scale for the 3x mask"
+            Filter::LcdSharp,
+            "8/3 is no scale for the 3x mask's own shader"
         );
         assert_eq!(s.still, s.view);
         assert_eq!(s.bands, vec![[0.0, 427.0, 640.0, 53.0]]);
@@ -134,8 +165,8 @@ fn a_game_boy_game_kept_to_its_shape_is_as_tall_as_its_screen_on_every_canvas() 
             );
             assert_eq!(
                 s.view.filter,
-                Filter::Sharp,
-                "{platform:?} {c:?}: this is no scale for the 3x mask"
+                Filter::LcdSharp,
+                "{platform:?} {c:?}: this is no scale for the 3x mask's own shader"
             );
             assert_eq!(
                 s.still,

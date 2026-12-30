@@ -207,10 +207,12 @@ pub fn screen_on_frame(
         | Platform::Nes
         | Platform::Md => {
             let h = (cw * SRC_H as f32 / SRC_W as f32).round();
+            // Eight thirds of a panel pixel to a game pixel, no scale for the 3x mask's own
+            // shader: the picture is sharp, with the mask over it.
             let view = GameView {
                 rect: [0.0, 0.0, cw, h],
                 uv: actual,
-                filter: Filter::Sharp,
+                filter: Filter::LcdSharp,
             };
             Screen {
                 view,
@@ -235,7 +237,8 @@ pub fn screen_on_frame(
 }
 
 /// `screen` as Settings' Screen Filter draws it: SHARP takes every picture through the sharp
-/// filter, the ones through the LCD mask too; LCD leaves it as it is.
+/// filter, the ones through the LCD mask too; LCD leaves it as it is, a handheld's picture
+/// through the mask at every size.
 pub fn filtered(mut screen: Screen, filter: ScreenFilter) -> Screen {
     if filter == ScreenFilter::Sharp {
         screen.view.filter = Filter::Sharp;
@@ -258,8 +261,8 @@ fn lcd(rect: [f32; 4], uv: [f32; 4]) -> GameView {
 /// or all of 640x480, so the picture is 533x480 on every canvas: larger than its actual size,
 /// never larger than stretched. What it leaves of its screen is the border's black, as at its
 /// actual size, and not the console's body, which a band beside it would be painted as. The
-/// picture is three and a third panel pixels to a game pixel, no scale for the 3x mask, so it
-/// is drawn through the sharp filter, as a GBA game is on 640x480.
+/// picture is three and a third panel pixels to a game pixel, no scale for the 3x mask's own
+/// shader, so it is drawn sharp with the mask over it, as a GBA game is on 640x480.
 fn own_shape(within: [f32; 4], platform: Platform, window: [f32; 4]) -> GameView {
     let [_, _, sw, sh] = within;
     let (pw, ph) = platform.picture();
@@ -274,7 +277,7 @@ fn own_shape(within: [f32; 4], platform: Platform, window: [f32; 4]) -> GameView
             sw / w * uw,
             sh / h * vh,
         ],
-        filter: Filter::Sharp,
+        filter: Filter::LcdSharp,
     }
 }
 
