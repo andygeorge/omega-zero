@@ -150,7 +150,8 @@ pub fn run() {
         frontend.show_boot_logo(&mut compositor, &logo);
     }
     frontend.start_opening(&omega_zero::opening::Facts::read());
-    let mut input = DeviceInput::open(&root);
+    let mut input = DeviceInput::open(&root, frontend.app().sticks());
+    frontend.app_mut().set_has_sticks(input.has_sticks());
     let card = root.clone();
     let _ = std::thread::Builder::new()
         .name("omega-bootlogo".into())
@@ -162,6 +163,9 @@ pub fn run() {
     loop {
         pacer.wait();
         let began = Instant::now();
+        // Settings' choice of sticks goes to the threads that read the pad, so a new one is
+        // theirs from the next frame.
+        input.set_sticks(frontend.app().sticks());
         frontend.advance(&mut input);
         if frontend.restarting() {
             frontend.restart();

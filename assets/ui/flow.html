@@ -78,7 +78,7 @@
                   <omega-row label="FAST FORWARD SOUND" value="OFF" carets data-values="OFF|ON"></omega-row>
                   <omega-row label="COLOUR CORRECTION" value="OFF" carets data-values="OFF|ON"></omega-row>
                   <omega-row label="SCREEN FILTER" value="LCD" carets data-values="LCD|SHARP"></omega-row>
-                  <omega-row label="RUMBLE" value="ON" carets data-values="ON|OFF"></omega-row>
+                  <omega-row label="PAD" opens data-opens="pad"></omega-row>
                   <omega-row label="LABELS" opens data-opens="labels"></omega-row>
                 </omega-panel>
                 <omega-panel label="GENERAL">
@@ -254,6 +254,15 @@
             </omega-panel>
           </section>
 
+          <!-- Settings > Pad: the motor, and which thumbstick stands in for the d-pad. On a
+               handheld with no sticks the STICKS row is faint and the cursor passes it. -->
+          <section class="part page away" data-screen="pad">
+            <omega-panel label="PAD" active class="lone small">
+              <omega-row label="RUMBLE" value="ON" carets data-values="ON|OFF"></omega-row>
+              <omega-row label="STICKS" value="LEFT" carets data-values="LEFT|RIGHT|BOTH|OFF"></omega-row>
+            </omega-panel>
+          </section>
+
           <!-- Settings > About: what omega-zero is, the handheld it runs on, and what it is made
                with. Nothing on it is picked, so both titles are lit and no row is. The build is
                the commit's short hash, -DIRTY after it for a build with changes not committed. -->
@@ -414,7 +423,7 @@
           slide, can be taken with headless Chrome. The page keeps it up to date as you walk.</p>
         <table>
           <tr><th>Key</th><th>What it does</th></tr>
-          <tr><td>screen</td><td><code>shelf</code>, <code>settings</code>, <code>controls</code>, <code>network</code>, <code>wifi</code> (Y on WI-FI), <code>time</code> (Y on NETWORK TIME), <code>ssh</code> (Y on SSH), <code>keyboard</code>, <code>bluetooth</code>, <code>labels</code>, <code>datetime</code>, <code>background</code> (Theme), <code>about</code>, <code>power</code> (holding POWER), <code>restarting</code>, <code>poweroff</code></td></tr>
+          <tr><td>screen</td><td><code>shelf</code>, <code>settings</code>, <code>controls</code>, <code>network</code>, <code>wifi</code> (Y on WI-FI), <code>time</code> (Y on NETWORK TIME), <code>ssh</code> (Y on SSH), <code>keyboard</code>, <code>bluetooth</code>, <code>labels</code>, <code>datetime</code>, <code>background</code> (Theme), <code>pad</code>, <code>about</code>, <code>power</code> (holding POWER), <code>restarting</code>, <code>poweroff</code></td></tr>
           <tr><td>from</td><td>Slide into <code>screen</code> from this one, deeper or back as the tree has it (<code>dir=in</code> or <code>out</code> to force it). For <code>power</code>, the screen POWER was held on, which its B goes back to (the shelf when there is none).</td></tr>
           <tr><td>t</td><td>With <code>from</code>: hold the slide at this time, 0 to 1 (eased into p).</td></tr>
           <tr><td>size</td><td><code>640x480</code> (default), <code>720x480</code>, <code>720x720</code></td></tr>

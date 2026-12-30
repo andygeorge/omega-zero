@@ -65,7 +65,7 @@
   const NAMES = {
     shelf: 'Shelf', settings: 'Settings', network: 'Network', wifi: 'Wi-Fi', time: 'Network Time',
     ssh: 'SSH', keyboard: 'Keyboard',
-    bluetooth: 'Bluetooth', labels: 'Labels', datetime: 'Date & Time', background: 'Theme', about: 'About',
+    bluetooth: 'Bluetooth', labels: 'Labels', datetime: 'Date & Time', background: 'Theme', pad: 'Pad', about: 'About',
     controls: 'Controls', power: 'Power', restarting: 'Restarting', poweroff: 'Power Off',
   };
   // What the bottom bar shows: the shelf's actions, every menu's, and the key hints some menus add;

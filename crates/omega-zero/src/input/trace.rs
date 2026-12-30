@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use super::evdev::{
-    code_to_btn, device_name, pick_devices, Ev, ABS_HAT0X, ABS_HAT0Y, EV_ABS, EV_KEY, EV_SW, SW_LID,
+    code_to_btn, device_name, pick_devices, Ev, ABS_HAT0X, ABS_HAT0Y, ABS_LEFT_X, ABS_LEFT_Y,
+    ABS_RIGHT_X, ABS_RIGHT_Y, EV_ABS, EV_KEY, EV_SW, SW_LID,
 };
 
 pub const TRACE_VAR: &str = "OMEGA_TRACE_INPUT";
@@ -59,6 +60,10 @@ pub fn event_line(node: &str, ms: u128, ev: Ev) -> String {
         EV_SW if ev.code == SW_LID => "Lid".to_string(),
         EV_ABS if ev.code == ABS_HAT0X => "hat0x".to_string(),
         EV_ABS if ev.code == ABS_HAT0Y => "hat0y".to_string(),
+        EV_ABS if ev.code == ABS_LEFT_X => "left stick x".to_string(),
+        EV_ABS if ev.code == ABS_LEFT_Y => "left stick y".to_string(),
+        EV_ABS if ev.code == ABS_RIGHT_X => "right stick x".to_string(),
+        EV_ABS if ev.code == ABS_RIGHT_Y => "right stick y".to_string(),
         _ => "ignored".to_string(),
     };
     format!(

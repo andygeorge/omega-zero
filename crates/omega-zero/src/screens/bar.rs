@@ -142,6 +142,7 @@ pub fn actions_on(phase: &Phase) -> Option<Actions> {
         | Phase::Labels(_)
         | Phase::Romm(_)
         | Phase::Background(_)
+        | Phase::Pad(_)
         | Phase::SetClock { .. }
         | Phase::About => Some(Actions::Menu),
         Phase::Polaroids { .. } => Some(Actions::Switcher),

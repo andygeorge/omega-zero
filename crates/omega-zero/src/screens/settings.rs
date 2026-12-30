@@ -1,5 +1,6 @@
-//! Settings, opened with START on the shelf: a modal holding CONFIGS, whose values left and
-//! right change in place, and GENERAL, whose rows open a screen of their own.
+//! Settings, opened with START on the shelf: a modal holding CONFIGS, most of whose values left
+//! and right change in place, and GENERAL, whose rows open a screen of their own, as CONFIGS'
+//! Pad and Labels do.
 
 use omega_input::{Action, Btn};
 use omega_store::{ScreenFilter, FF_SPEEDS};
@@ -12,6 +13,7 @@ use crate::background_screen::BackgroundScreen;
 use crate::bluetooth_screen::{BluetoothScreen, Summary as BluetoothSummary};
 use crate::label_screen::LabelsScreen;
 use crate::nav::Dir;
+use crate::pad_screen::PadScreen;
 use crate::screens::clock::clock_screen;
 use crate::wifi_screen::{Summary, WifiScreen};
 
@@ -34,8 +36,8 @@ impl App {
                 ScreenFilter::Lcd => QuickValue::Lcd,
                 ScreenFilter::Sharp => QuickValue::Sharp,
             }),
-            SettingsRow::Rumble => Some(QuickValue::flag(self.state.rumble)),
-            SettingsRow::Labels
+            SettingsRow::Pad
+            | SettingsRow::Labels
             | SettingsRow::DateTime
             | SettingsRow::Network
             | SettingsRow::Bluetooth
@@ -127,6 +129,7 @@ impl App {
 
     fn open_settings_row(&mut self, row: SettingsRow) {
         let to = match row {
+            SettingsRow::Pad => Phase::Pad(PadScreen::default()),
             SettingsRow::Labels => Phase::Labels(LabelsScreen::default()),
             SettingsRow::DateTime => clock_screen(self.utc_secs(), self.state.utc_offset_min, true),
             SettingsRow::Network => Phase::Network(WifiScreen::default()),
@@ -136,8 +139,7 @@ impl App {
             SettingsRow::FastForward
             | SettingsRow::FastForwardSound
             | SettingsRow::ColourCorrection
-            | SettingsRow::ScreenFilter
-            | SettingsRow::Rumble => return,
+            | SettingsRow::ScreenFilter => return,
         };
         self.go(to, Dir::Deeper);
     }
@@ -163,8 +165,8 @@ impl App {
                     ScreenFilter::Sharp => ScreenFilter::Lcd,
                 }
             }
-            SettingsRow::Rumble => s.rumble = !s.rumble,
-            SettingsRow::Labels
+            SettingsRow::Pad
+            | SettingsRow::Labels
             | SettingsRow::DateTime
             | SettingsRow::Network
             | SettingsRow::Bluetooth

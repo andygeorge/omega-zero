@@ -5,6 +5,7 @@ use crate::backdrop::{colour_index, BackdropStyle, BACKDROP_COLOURS};
 use crate::font::Font;
 use crate::platform::Platform;
 use crate::screen_filter::ScreenFilter;
+use crate::sticks::Sticks;
 
 pub const BRIGHTNESS_MAX: u8 = 9;
 pub const BLUE_LIGHT_MAX: u8 = 9;
@@ -30,6 +31,8 @@ pub struct AppState {
     pub clock_set: bool,
     pub utc_offset_min: i16,
     pub rumble: bool,
+    /// Which thumbstick stands in for the d-pad, on a handheld that has sticks.
+    pub sticks: Sticks,
     /// The power light stays lit while a game is in play. Off, it goes dark then, and only a
     /// low battery lights it.
     pub play_light: bool,
@@ -72,6 +75,7 @@ impl Default for AppState {
             clock_set: false,
             utc_offset_min: 0,
             rumble: true,
+            sticks: Sticks::Left,
             play_light: false,
             ff_speed: FF_SPEED_DEFAULT,
             ff_sound: false,
@@ -102,7 +106,7 @@ pub fn read_app_state(root: &Path) -> AppState {
 
 pub fn write_app_state(root: &Path, s: &AppState) -> std::io::Result<()> {
     let text = format!(
-        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nmuted={}\nmuted_hp={}\nclock_set={}\nutc_offset_min={}\nrumble={}\nplay_light={}\nff_speed={}\nff_sound={}\ncolour_correction={}\nscreen_filter={}\nwifi={}\nssh={}\nbluetooth={}\nbackdrop={}\nbackdrop_moving={}\nbackdrop_colour={}\nfont={}\n",
+        "cart={}\ncart_platform={}\nbrightness={}\nblue_light={}\nvolume={}\nvolume_hp={}\nmuted={}\nmuted_hp={}\nclock_set={}\nutc_offset_min={}\nrumble={}\nsticks={}\nplay_light={}\nff_speed={}\nff_sound={}\ncolour_correction={}\nscreen_filter={}\nwifi={}\nssh={}\nbluetooth={}\nbackdrop={}\nbackdrop_moving={}\nbackdrop_colour={}\nfont={}\n",
         s.cart.as_deref().unwrap_or(""),
         s.cart_platform.map_or(String::new(), platform_key),
         s.brightness,
@@ -114,6 +118,7 @@ pub fn write_app_state(root: &Path, s: &AppState) -> std::io::Result<()> {
         s.clock_set as u8,
         s.utc_offset_min,
         s.rumble as u8,
+        s.sticks.key(),
         s.play_light as u8,
         s.ff_speed,
         s.ff_sound as u8,
@@ -142,6 +147,7 @@ fn parse(text: &str) -> Option<AppState> {
     let mut clock_set = None;
     let mut utc_offset_min = None;
     let mut rumble = None;
+    let mut sticks = None;
     let mut play_light = None;
     let mut ff_speed = None;
     let mut ff_sound = None;
@@ -170,6 +176,7 @@ fn parse(text: &str) -> Option<AppState> {
             "clock_set" => clock_set = Some(level(value, 1)? == 1),
             "utc_offset_min" => utc_offset_min = Some(offset(value)?),
             "rumble" => rumble = flag(value),
+            "sticks" => sticks = Sticks::from_key(value),
             "play_light" => play_light = flag(value),
             "ff_speed" => ff_speed = ff_speed_value(value),
             "ff_sound" => ff_sound = flag(value),
@@ -199,6 +206,7 @@ fn parse(text: &str) -> Option<AppState> {
         clock_set: clock_set?,
         utc_offset_min: utc_offset_min?,
         rumble: rumble.unwrap_or(fallback.rumble),
+        sticks: sticks.unwrap_or(fallback.sticks),
         play_light: play_light.unwrap_or(fallback.play_light),
         ff_speed: ff_speed.unwrap_or(fallback.ff_speed),
         ff_sound: ff_sound.unwrap_or(fallback.ff_sound),

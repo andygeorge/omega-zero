@@ -38,6 +38,7 @@ mod sync_labels;
 mod sync_link;
 mod sync_network;
 mod sync_opening;
+mod sync_pad;
 mod sync_power;
 mod sync_romm;
 mod sync_settings;
@@ -62,6 +63,7 @@ use sync_labels::sync_labels;
 use sync_link::{sync_link, LinkTexes};
 use sync_network::{sync_network, NetworkTexes};
 use sync_opening::{sync_opening, TerminalRows};
+use sync_pad::sync_pad;
 use sync_power::{sync_power, PowerPanels};
 use sync_romm::sync_romm;
 use sync_settings::{sync_settings, SettingsTexes};
@@ -115,6 +117,7 @@ pub struct Frontend {
     controls: Baked<(crate::screens::controls::ControlsView, u8)>,
     delete: Baked<(crate::screens::delete::DeleteView, u8)>,
     background: Baked<(ListView, u8)>,
+    pad: Baked<(ListView, u8)>,
     /// The POWER menu's panel and the one shown after its choice.
     power: PowerPanels,
     backdrop: BackdropTex,
@@ -205,6 +208,7 @@ impl Frontend {
             controls: Baked::default(),
             delete: Baked::default(),
             background: Baked::default(),
+            pad: Baked::default(),
             power: PowerPanels::default(),
             backdrop: BackdropTex::default(),
             bar: BarTexes::default(),
@@ -364,6 +368,7 @@ impl Frontend {
             &mut self.backdrop,
             &mut self.background,
         );
+        sync_pad(self.session.app_mut(), compositor, &mut self.pad);
         sync_power(self.session.app_mut(), compositor, &mut self.power);
         sync_bar(self.session.app_mut(), compositor, &mut self.bar);
         sync_hud(self.session.app_mut(), compositor, &mut self.hud);

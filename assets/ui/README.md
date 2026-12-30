@@ -229,7 +229,7 @@ headless Chrome screenshot lands on the same frame:
 
 | Key | Values |
 |---|---|
-| `screen` | `shelf`, `settings`, `controls`, `network`, `wifi` (Y on WI-FI), `time` (Y on NETWORK TIME), `ssh` (Y on SSH), `keyboard`, `bluetooth`, `labels`, `datetime`, `background` (THEME), `about`, `power` (POWER held), `restarting`, `poweroff` |
+| `screen` | `shelf`, `settings`, `controls`, `network`, `wifi` (Y on WI-FI), `time` (Y on NETWORK TIME), `ssh` (Y on SSH), `keyboard`, `bluetooth`, `labels`, `datetime`, `background` (THEME), `pad`, `about`, `power` (POWER held), `restarting`, `poweroff` |
 | `from` | slide into `screen` from this one, deeper or back as the tree has it; `dir=in` or `dir=out` forces the way. For `power`, the screen POWER was held on (the shelf when there is none) |
 | `t` | with `from`: hold the slide at this time, 0 to 1 |
 | `size` | `640x480` (default), `720x480`, `720x720` |
